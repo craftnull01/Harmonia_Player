@@ -64,8 +64,8 @@ static const char *TAG = "config_store";
 #define KEY_HP_GAIN          "hpgain"       /* 耳机增益档 0~2（低/中/高阻），切线路后仍记住（默认 0） */
 #define KEY_SOUND_PRESET     "sndpres"      /* 内置音效方案 0~2；0xFF=未选（用 .eq 或无 EQ） */
 #define KEY_FW_SHA           "fwsha"        /* 上次启动时的固件 app_elf_sha256（32B） */
-/* ---------- 里世界 DAC 模式（USB 声卡）专用键（2026-11） ----------
-   与播放器配置隔离：不随配置槽位切换、不写旧全局键，只有里世界读写。
+/* ---------- 飞地 DAC 模式（USB 声卡）专用键（2026-11） ----------
+   与播放器配置隔离：不随配置槽位切换、不写旧全局键，只有飞地读写。
    使用独立的一套 EQ（dac_eqname + dac_eqdata）与音量（dac_uacvol）。 */
 #define KEY_DAC_UAC_VOL      "dac_uacvol"   /* USB 声卡音量档 0~30 */
 #define KEY_DAC_EQ_NAME      "dac_eqname"   /* DAC EQ 预设文件名（空 = 无 EQ） */
@@ -215,11 +215,11 @@ static uint8_t  s_hp_gain = CONFIG_STORE_HP_GAIN_DEFAULT;
 /* 内置音效方案（全局键 sndpres）：0~2 见 core/hardware/audio/sound_preset.h，
    默认 0 = 原声直出；0xFF = 未选（此时 EQ 由 .eq 预设或"无 EQ"决定）。 */
 static uint8_t  s_sound_preset = CONFIG_STORE_SOUND_PRESET_DEFAULT;
-/* ---------- 里世界 DAC 模式（USB 声卡）专用设置（2026-11） ----------
+/* ---------- 飞地 DAC 模式（USB 声卡）专用设置（2026-11） ----------
  *
- * 需求：里世界的 USB 声卡使用一套 DAC EQ，并且**与播放器
- * （表世界）的音量/EQ 完全隔离**。
- * 因此这些值走独立全局键，既不进配置槽位，也不读表世界的 s_live.volume /
+ * 需求：飞地的 USB 声卡使用一套 DAC EQ，并且**与播放器
+ * （交互域）的音量/EQ 完全隔离**。
+ * 因此这些值走独立全局键，既不进配置槽位，也不读交互域的 s_live.volume /
  * s_live.eq_*。键名见文件头 KEY_DAC_*。
  *
  * 默认音量 16 档（≈59% DAC 音量），与播放器默认档一致；EQ 默认关闭。 */
@@ -727,7 +727,7 @@ void config_store_init(void)
         }
         cfg_write_u8(KEY_VOLUME, s_live.volume);   /* 写回迁移结果，下次直接读到新档位 */
     }
-    /* 里世界 DAC 模式（USB 声卡）的音量与 EQ：与播放器配置无关，
+    /* 飞地 DAC 模式（USB 声卡）的音量与 EQ：与播放器配置无关，
        缺失/损坏时保持默认（音量 16 档、EQ 关闭）。 */
     for (int i = 0; i < CONFIG_STORE_DAC_MODE_COUNT; i++) {
         uint8_t v = CONFIG_STORE_DAC_VOLUME_DEFAULT;
@@ -2015,7 +2015,7 @@ void config_store_set_eq(const char *name, const eq_preset_t *preset)
 }
 
 /* ------------------------------------------------------------------ */
-/* 里世界 DAC 模式设置（USB 声卡，2026-11）                              */
+/* 飞地 DAC 模式设置（USB 声卡，2026-11）                              */
 /* ------------------------------------------------------------------ */
 
 uint8_t config_store_get_dac_volume(config_store_dac_mode_t mode)

@@ -15,7 +15,7 @@ static const char *TAG = "fw_switch";
 /* PCF85063A RAM_byte(0x03) 的位域（**唯一使用者就是本模块**：自定义
    bootloader 已于 2026-11-24 删除，启动分区不再由它选择）：
 
-     bit1:0  世界请求  0b00 = 表世界（默认）；0b01 = 本次启动进里世界
+     bit1:0  运行域请求  0b00 = 交互域（默认）；0b01 = 本次启动进飞地
      bit2    充电界面  1 = 本次启动进充电界面（App 消费后立刻清 0）
      bit7:3  保留（恒 0）
 
@@ -25,15 +25,15 @@ static const char *TAG = "fw_switch";
 #define RTC_BOOT_PART_INNER     0x01u
 #define RTC_BOOT_FLAG_CHARGE_UI 0x04u
 
-/* 本次启动已选定的世界：fw_world_boot_request_consume() 写入一次，之后只读。
-   默认表世界（RTC 读失败 / 请求位为 0 时都是它）。 */
+/* 本次启动已选定的运行域：fw_world_boot_request_consume() 写入一次，之后只读。
+   默认交互域（RTC 读失败 / 请求位为 0 时都是它）。 */
 static fw_world_t s_world = FW_WORLD_PLAYER;
 
 fw_world_t fw_world_boot_request_consume(void)
 {
     uint8_t b = 0;
     if (rtc_read_reg(RTC_BOOT_RAM_REG, &b) != ESP_OK) {
-        /* RTC 不可用：按表世界启动（主固件，降级方向安全，与双固件时代
+        /* RTC 不可用：按交互域启动（主固件，降级方向安全，与双固件时代
            "bootloader 读 RTC 失败就进 factory" 一致）。 */
         ESP_LOGW(TAG, "RTC unavailable: boot as player world");
         s_world = FW_WORLD_PLAYER;
@@ -48,9 +48,9 @@ fw_world_t fw_world_boot_request_consume(void)
         return s_world;
     }
 
-    /* 消费请求位：只清 bit1:0，bit2（充电界面）与保留位原样留着——表世界分支
-       随后还要用它判定"本次是否进充电界面"。清掉之后里世界内任何复位（崩溃/
-       看门狗/断电重启）都会回表世界。 */
+    /* 消费请求位：只清 bit1:0，bit2（充电界面）与保留位原样留着——交互域分支
+       随后还要用它判定"本次是否进充电界面"。清掉之后飞地内任何复位（崩溃/
+       看门狗/断电重启）都会回交互域。 */
     const uint8_t want = (uint8_t)(b & (uint8_t)~RTC_BOOT_PART_MASK);
     esp_err_t err = rtc_write_reg(RTC_BOOT_RAM_REG, want);
     if (err != ESP_OK) {
@@ -92,7 +92,7 @@ const char *fw_running_partition_label(void)
 
 esp_err_t fw_switch_to_inner(void)
 {
-    /* 合并固件里"切到里世界"只是写一位请求标志（SRAM），不再有第二个 app
+    /* 合并固件里"切到飞地"只是写一位请求标志（SRAM），不再有第二个 app
        镜像要校验、也没有 bootloader 参与——重启后由 app_main 读这一位分派。 */
     uint8_t cur = 0;
     if (rtc_read_reg(RTC_BOOT_RAM_REG, &cur) != ESP_OK) {
@@ -127,7 +127,7 @@ esp_err_t fw_switch_request_charge_ui(void)
 {
     uint8_t b = 0;
     if (rtc_read_reg(RTC_BOOT_RAM_REG, &b) != ESP_OK) {
-        b = 0;   /* 读失败：从 0 起写（世界请求位为 0 = 表世界，正是我们要的） */
+        b = 0;   /* 读失败：从 0 起写（运行域请求位为 0 = 交互域，正是我们要的） */
     }
     const uint8_t want = (uint8_t)(b | RTC_BOOT_FLAG_CHARGE_UI);
     esp_err_t err = rtc_write_reg(RTC_BOOT_RAM_REG, want);
@@ -173,8 +173,8 @@ void fw_switch_clear_charge_ui_request(void)
 
 void fw_switch_clear_boot_flags(void)
 {
-    /* 兜底清掉所有一次性标志（世界请求位 + 充电界面位），保留 bit7:3 给以后用。
-       正常情况下世界请求位在 app_main 开头已被消费、表世界已消费 bit2，这里只是
+    /* 兜底清掉所有一次性标志（运行域请求位 + 充电界面位），保留 bit7:3 给以后用。
+       正常情况下运行域请求位在 app_main 开头已被消费、交互域已消费 bit2，这里只是
        防止陈旧值把下一次复位带错（例如 RTC 写入失败时没清掉）。 */
     uint8_t b = 0;
     if (rtc_read_reg(RTC_BOOT_RAM_REG, &b) != ESP_OK) {
@@ -188,5 +188,5 @@ void fw_switch_clear_boot_flags(void)
 }
 
 /* 2026-11 删除「跨固件结果交接」（NVS "tsync/res"）：
-   表世界不再在开机时确认 WiFi 对时结果（用户要求），对时结果只在里世界
+   交互域不再在开机时确认 WiFi 对时结果（用户要求），对时结果只在飞地
    列表里显示，因此不需要跨固件传递文本了。 */

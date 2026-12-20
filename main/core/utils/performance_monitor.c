@@ -207,7 +207,7 @@ static void mem_monitor_task(void *pvParameters)
                  (unsigned)heap_now, hd >= 0 ? '+' : '-', (unsigned)(hd >= 0 ? hd : -hd),
                  (unsigned)internal_now, id >= 0 ? '+' : '-', (unsigned)(id >= 0 ? id : -id),
                  /* DMA 池（SD 读 / LVGL 刷屏 / I2S 都靠它）：`空闲/最大连续块`。
-                    内部 RAM 与 DMA 是同一块 SRAM，二合一后表世界余量变紧，
+                    内部 RAM 与 DMA 是同一块 SRAM，二合一后交互域余量变紧，
                     必须单独盯这两个数（≥4KB 连续块是硬底线，见 AGENTS.md）。 */
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA),

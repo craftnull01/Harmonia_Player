@@ -17,7 +17,7 @@ extern "C" {
  * @file bt_stack.h
  * @brief 经典蓝牙协议栈底座（控制器 + Bluedroid + GAP + A2DP Source profile 初始化）
  *
- * 2026-12 删除里世界蓝牙接收（A2DP Sink）后，本工程只保留表世界的
+ * 2026-12 删除飞地蓝牙接收（A2DP Sink）后，本工程只保留交互域的
  * A2DP Source + AVRCP CT 角色：播放器把音频发给蓝牙耳机。
  *
  * 这里只做**底座**（栈生命周期 + GAP 公共处理：配对确认 / legacy PIN /
@@ -28,7 +28,7 @@ extern "C" {
  *   表现为"关一次蓝牙就再也连不上"（详见 bt_stack_stop 注释）。
  */
 
-/** 广播名（表世界耳机列表显示这个名字，用户要求统一） */
+/** 广播名（交互域耳机列表显示这个名字，用户要求统一） */
 #define BT_STACK_DEVICE_NAME "NightPlayer FPNPro"
 
 /** 钩子：协议栈公共事件由 bt_stack 处理，下面的额外事件转发给业务策略 */

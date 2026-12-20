@@ -13,7 +13,7 @@
 #include "ui/grid_common.h"
 #include "ui/list_common.h"
 #include "ui/player_ticker.h"
-#include "ui/settings/settings_menu.h"   /* 「更多功能」说明弹窗（复用里世界确认流程） */
+#include "ui/settings/settings_menu.h"   /* 「进入飞地」确认弹窗（复用飞地确认流程） */
 #include "ui/sound_preset_popup.h"      /* 「音效方案」弹窗（QYOS 移植） */
 #include "ui/toast.h"
 #include "ui/watchface.h"               /* 时钟表盘（锁屏）：第 6 格点击立即显示 */
@@ -26,13 +26,13 @@
 static const char *TAG = "settings_page";
 
 /* ------------------------------------------------------------------ */
-/* 九宫格布局参数（几何与「更多功能」页共用，见 ui/grid_common.h）        */
+/* 九宫格布局参数（几何与「安全飞地」页共用，见 ui/grid_common.h）        */
 /* ------------------------------------------------------------------ */
 
 /* 设置页整体放在一张深灰圆角卡片上（周围黑色留边）：左右/下边距 15px
    （列表页同款留白）、上边距 6px（用户查看后定终值）。
    ⚠ 卡片/网格/格子/图标的尺寸全部来自 ui/grid_common.h 的 UI_GRID_* 宏：
-   2026-11 前这里与更多功能页各抄了一份常量，改一处必漏另一处。 */
+   2026-11 前这里与安全飞地页各抄了一份常量，改一处必漏另一处。 */
 
 /* 睡眠定时档位（分钟），点击在档位间轮换 */
 static const uint32_t SLEEP_STEPS[] = { 15, 30, 45, 60, 90, 120, 180, 240 };
@@ -165,7 +165,7 @@ static void settings_refresh_lyrics(void)
 
 /* 音效方案格子状态文字（QYOS「音效方案」移植）：
    选了内置方案显示方案名；没选（0xFF）时显示"未选"——此时 EQ 由蓝牙设置页 /
-   更多功能页的 .eq 入口决定，与本格无关。 */
+   安全飞地页的 .eq 入口决定，与本格无关。 */
 static void settings_refresh_sound(void)
 {
     if (s_sound_status == NULL) {
@@ -325,10 +325,9 @@ static void sleep_cell_cb(lv_event_t *e)
     }
 }
 
-/* 更多功能格子（第 4 格）：弹出里世界功能说明 + 「重启」按钮。
-   2026-11 用户要求把设置菜单里的「USB传歌」、时间与日期里的「WiFi对时」
-   收进这里统一入口（两者都需要网络或独占 SD 卡，必须切到里世界分支完成）。
-   弹窗实现与重启动作复用「前往里世界」确认弹窗（settings_inner_confirm.c）。 */
+/* 进入飞地格子（第 9 格右下角）：弹出「进入飞地」确认弹窗 + 「重启」按钮。
+   飞地提供 USB 传歌 / USB 声卡，必须切到飞地分支完成。
+   弹窗实现与重启动作在 settings_inner_confirm.c。 */
 static void more_cell_cb(lv_event_t *e)
 {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) {
@@ -372,7 +371,7 @@ static void clock_cell_cb(lv_event_t *e)
 
 /* 创建九宫格格子：默认无边框无背景，按下（pressed）时黄色背景。
    内容由调用方添加（图标 + 一行状态文字）。
-   ⚠ 2026-11 起实现移到 ui/grid_common.c（与「更多功能」页共用同一份几何），
+   ⚠ 2026-11 起实现移到 ui/grid_common.c（与「安全飞地」页共用同一份几何），
      这里只保留一行包装，免得调用点全改。 */
 static inline lv_obj_t *settings_cell_create(lv_obj_t *grid)
 {
@@ -396,7 +395,7 @@ static inline lv_obj_t *settings_cell_create(lv_obj_t *grid)
 static lv_obj_t *settings_icon_label_create(lv_obj_t *cell, const char *icon,
                                             const lv_font_t *font)
 {
-    /* 2026-11：图标区/图标标签的实现移到 ui/grid_common.c（与更多功能页共用） */
+    /* 2026-11：图标区/图标标签的实现移到 ui/grid_common.c（与安全飞地页共用） */
     return ui_grid_cell_icon(cell, icon, font);
 }
 
@@ -422,7 +421,7 @@ lv_obj_t *settings_page_create(lv_obj_t *tv)
 {
     lv_obj_t *page = lv_tabview_add_tab(tv, "");
     ui_page_style(page);
-    /* 深灰圆角卡片 + 3×3 网格：几何与「更多功能」页完全一致（ui/grid_common.h）。
+    /* 深灰圆角卡片 + 3×3 网格：几何与「安全飞地」页完全一致（ui/grid_common.h）。
        卡片左右/下留 15px 黑边、上边距 6px（与状态栏贴近）。 */
     lv_obj_t *card = ui_grid_card_create(page);
     lv_obj_t *grid = ui_grid_create(card);
@@ -460,9 +459,9 @@ lv_obj_t *settings_page_create(lv_obj_t *tv)
          只是本页不再有入口；
        - 配置插槽切换、EQ 选择弹窗与电脑版工具模块已于 2026-12-18 连同
          无入口的代码一起删除；
-       - 「更多功能」固定在第 9 格（右下角）。
+       - 「进入飞地」固定在第 9 格（右下角）。
        ✅ 2026-12-13 合并 QYOS 移植：新增「音效方案」（第 5 格），
-          因此本页共 5 个内容格 + 3 个空位（第 6~8 格）+ 右下角「更多功能」。
+          因此本页共 5 个内容格 + 3 个空位（第 6~8 格）+ 右下角「进入飞地」。
           （「输出设置」「耳机增益」两格当天都按用户要求搬到了
             设置菜单 →「音频输出」页，本页不再有音频输出相关格子。） */
 
@@ -496,28 +495,27 @@ lv_obj_t *settings_page_create(lv_obj_t *tv)
     /* 格子 6（2026-12）：时钟（EVA 风格表盘/锁屏）。点击立即显示时钟；
        无操作屏幕超时同样会进入表盘（见 power_service auto_off 回调）。
        图标区用系统字体的中文「时钟」（两字一行），状态文字"点击显示"。
-       本格加入后空位只剩 7~8 两格，「更多功能」仍在第 9 格右下角。 */
+       本格加入后空位只剩 7~8 两格，「进入飞地」仍在第 9 格右下角。 */
     lv_obj_t *clock_cell = settings_cell_create(grid);
     settings_icon_label_create(clock_cell, "时钟", UI_SYSTEM_FONT);
     lv_obj_t *clock_status = settings_status_label_create(clock_cell, false);
     lv_label_set_text(clock_status, "点击显示");
     lv_obj_add_event_cb(clock_cell, clock_cell_cb, LV_EVENT_CLICKED, NULL);
 
-    /* 格子 7~8：空位（把「更多功能」顶到右下角第 9 格）。
+    /* 格子 7~8：空位（把「进入飞地」顶到右下角第 9 格）。
        ⚠ 「输出设置」格子 2026-12-13 已整体移到设置菜单「音频输出」页。 */
     settings_cell_create(grid);
     settings_cell_create(grid);
 
-    /* 格子 9（右下角，固定）：更多功能（2026-11）。图标 = ic_more.png 烘成的
-       U+E000（九宫格形），下方文字"更多功能"用系统字体（中文）。
-       点击弹出说明弹窗：列出里世界提供的功能（WiFi对时 / USB传歌）并提供
-       「重启」按钮（复用「前往里世界」确认弹窗与重启流程）。
-       ⚠ 2026-11 前这里是静态占位「扩展功能」；它是两个"要切里世界"功能的
-       唯一入口（设置菜单根页面的 USB传歌行、时间与日期页的 WiFi对时行已删除）。 */
+    /* 格子 9（右下角，固定）：进入飞地（2026-11）。图标 = ic_more.png 烘成的
+       U+E000（九宫格形），下方文字"进入飞地"用系统字体（中文）。
+       点击弹出确认弹窗（「正在重构边界\n设备即将重启」）与
+       「重启」按钮（复用「进入飞地」确认弹窗与重启流程）。
+       ⚠ 2026-11 前这里是静态占位「扩展功能」；它是进入飞地分支的唯一入口。 */
     lv_obj_t *more_cell = settings_cell_create(grid);
     settings_icon_label_create(more_cell, ICON_MORE, UI_SYSTEM_FONT);
     lv_obj_t *more_label = settings_status_label_create(more_cell, false);
-    lv_label_set_text(more_label, "更多功能");
+    lv_label_set_text(more_label, "进入飞地");
     lv_obj_add_event_cb(more_cell, more_cell_cb, LV_EVENT_CLICKED, NULL);
 
     /* 订阅播放状态轮询：切歌后刷新歌词状态文字 */

@@ -11,7 +11,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-/* 两个世界都要的（里世界分支只用得到这一批） */
+/* 两个运行域都要的（飞地分支只用得到这一批） */
 #include "core/fonts/system_font.h"
 #include "core/image/default_cover.h"
 #include "core/hardware/display.h"
@@ -35,14 +35,14 @@
 #    include "idfc_quickconfig.h"
 #  endif
 #endif
-/* 【调试】BOOT_TO_INNER：本次启动直接进「更多功能」（里世界）分支。
-   在 app_main 的世界分派处生效（见下方），所以**不写 RTC、不重启**，
-   用于只迭代里世界界面/功能（比"开机 2 秒后写请求位再重启"少一次重启）。 */
+/* 【调试】BOOT_TO_INNER：本次启动直接进「安全飞地」（飞地）分支。
+   在 app_main 的运行域分派处生效（见下方），所以**不写 RTC、不重启**，
+   用于只迭代飞地界面/功能（比"开机 2 秒后写请求位再重启"少一次重启）。 */
 #ifndef QCONF_BOOT_TO_INNER
 #define QCONF_BOOT_TO_INNER 0
 #endif
 
-/* 【救砖】RTC 初始化后立刻切里世界并重启（见下方使用处） */
+/* 【救砖】RTC 初始化后立刻切飞地并重启（见下方使用处） */
 #ifndef QCONF_SYNC_BOOT_NOW
 #define QCONF_SYNC_BOOT_NOW 0
 #endif
@@ -59,8 +59,8 @@
 #define QCONF_AUTO_SKIP 0
 #endif
 
-/* 播放器（表世界）那一整套：二合一后**全部编进同一个固件**，只在运行时
-   由 fw_world_is_inner() 挡住调用（里世界分支不会执行到这些初始化）。 */
+/* 播放器（交互域）那一整套：二合一后**全部编进同一个固件**，只在运行时
+   由 fw_world_is_inner() 挡住调用（飞地分支不会执行到这些初始化）。 */
 #include "core/hardware/audio/audio.h"
 #include "core/hardware/audio/eq.h"
 #include "core/hardware/audio/sound_preset.h"   /* 内置音效方案（QYOS 移植） */
@@ -71,7 +71,7 @@
 #include "core/hardware/button_service.h"
 #include "core/hardware/imu.h"      /* QMI8658 加速度计（时钟表盘晃动波形） */
 #include "core/hardware/pldata.h"
-#include "core/player/player_controller.h"   /* 切里世界前保存播放现场 */
+#include "core/player/player_controller.h"   /* 切飞地前保存播放现场 */
 #include "core/utils/deep_worker.h"
 #include "core/utils/mem_trace.h"
 #include "core/utils/monkey_test.h"
@@ -161,7 +161,7 @@ static bool boot_wait_worker(SemaphoreHandle_t sem, const char *name, uint32_t m
 /* ------------------------------------------------------------------ */
 /* 触摸初始化完成回调（触摸异步初始化任务上下文）：                      */
 /* 把就绪的触摸句柄交给 LVGL 输入设备，触摸输入即刻生效                  */
-/* 两个世界的触摸处理完全一致，二合一后共用这一份。                      */
+/* 两个运行域的触摸处理完全一致，二合一后共用这一份。                      */
 /* ------------------------------------------------------------------ */
 static void on_touch_ready(esp_lcd_touch_handle_t tp, void *ctx)
 {
@@ -171,9 +171,9 @@ static void on_touch_ready(esp_lcd_touch_handle_t tp, void *ctx)
 }
 
 /* ------------------------------------------------------------------ */
-/* 表世界（播放器）分支：完整播放功能                                   */
-/* 二合一后它与里世界分支编在同一个 app 里，由 app_main 按 RTC 字节分派，  */
-/* 两条分支互斥：这里初始化音频/蓝牙，里世界分支绝不调用。                */
+/* 交互域（播放器）分支：完整播放功能                                   */
+/* 二合一后它与飞地分支编在同一个 app 里，由 app_main 按 RTC 字节分派，  */
+/* 两条分支互斥：这里初始化音频/蓝牙，飞地分支绝不调用。                */
 /* ------------------------------------------------------------------ */
 
 #if QCONF_AUTO_SKIP
@@ -374,7 +374,7 @@ static void player_app_main(void)
        ⚠ 不能把 CV 降到限充电压：电池高于 CV 时 PMU 会断开 BATFET，拔电会硬断电。 */
     battery_set_health_protection(config_store_get_batt_care());
 
-    /* PCF85063A 实时时钟：**已在 app_main 最前面初始化过**（世界分派要读它的
+    /* PCF85063A 实时时钟：**已在 app_main 最前面初始化过**（运行域分派要读它的
        RAM_byte(0x03)），rtc_init() 幂等——这里再调一次只是兜住"早期那次失败过"
        的情况，成功时立刻返回。
        ⚠ 位置在充电界面判定**之前**：RTC 的 RAM_byte(0x03) 里放着跨复位的启动
@@ -389,11 +389,11 @@ static void player_app_main(void)
     mem_trace_log("07b-rtc");
 #endif /* QCONF_BOOT_FAST */
 
-    /* 启动标志：表世界"插着充电器关机"时不是 PMU 断电（断电后固件消失，
+    /* 启动标志：交互域"插着充电器关机"时不是 PMU 断电（断电后固件消失，
        软件限充与电量计检测都会失效），而是保存现场后置 bit2 再重启。
        这里读出并**立刻清零**（一次性），然后兜底清掉陈旧标志。
-       ⚠ 世界请求位（bit1:0）在 app_main 开头就已被消费，这里清不到也不影响
-          本次启动（运行世界已缓存）。 */
+       ⚠ 运行域请求位（bit1:0）在 app_main 开头就已被消费，这里清不到也不影响
+          本次启动（当前运行域已缓存）。 */
     const bool charge_flag = fw_switch_charge_ui_requested();
     if (charge_flag) {
         ESP_LOGW(TAG, "boot flag: charge-ui requested by previous shutdown");
@@ -402,9 +402,9 @@ static void player_app_main(void)
     fw_switch_clear_boot_flags();
 
 #if QCONF_SYNC_BOOT_NOW
-    /* 【救砖 quickconfig】RTC 初始化后**立刻**请求里世界并重启：
+    /* 【救砖 quickconfig】RTC 初始化后**立刻**请求飞地并重启：
        正常播放器分支会启动音频/封面任务，若这些任务触发崩溃循环，本版
-       用于把设备带回里世界（不再进入播放器初始化）。刷回不带 -qc 的普通
+       用于把设备带回飞地（不再进入播放器初始化）。刷回不带 -qc 的普通
        固件即可恢复。 */
     {
         esp_err_t sw = fw_switch_to_inner();
@@ -636,12 +636,12 @@ static void player_app_main(void)
 }
 
 /* ================================================================== */
-/* 入口：先判定本次启动进哪个世界，再分派到对应分支                      */
+/* 入口：先判定本次启动进哪个运行域，再分派到对应分支                      */
 /* ------------------------------------------------------------------ */
-/* 单固件双世界（见 ideas_and_exps/MERGED_FIRMWARE.md，2026-11-24 起）：
-     · 表世界（默认）：完整播放功能（LVGL + 播放 + 蓝牙），不初始化 USB；
-     · 里世界：USB传歌 + USB声卡，点「回到播放器」确认后重启回播放器。
-   两个世界编在**同一个 app**（factory @0x10000），开机按 PCF85063A
+/* 单固件双域（见 ideas_and_exps/MERGED_FIRMWARE.md，2026-11-24 起）：
+     · 交互域（默认）：完整播放功能（LVGL + 播放 + 蓝牙），不初始化 USB；
+     · 飞地：USB传歌 + USB声卡，点「返回交互域」确认后重启回播放器。
+   两个运行域编在**同一个 app**（factory @0x10000），开机按 PCF85063A
    RAM_byte(0x03) 的 bit1:0 选择分支——用户流程与双固件时代完全一致。 */
 void app_main(void)
 {
@@ -655,8 +655,8 @@ void app_main(void)
        quickconfig `USB_TRACE` 编译期开关；普通构建里是空函数。 */
     usb_trace_dump();
 
-    /* ① 世界分派准备：I²C0 总线 + PCF85063A。
-       ⚠ 顺序是硬要求：RTC 的 RAM_byte(0x03) 里放着"本次进里世界"的请求位，
+    /* ① 运行域分派准备：I²C0 总线 + PCF85063A。
+       ⚠ 顺序是硬要求：RTC 的 RAM_byte(0x03) 里放着"本次进飞地"的请求位，
           必须在**任何分支初始化之前**读出来；而它是 I²C0 上的器件，所以先建
           总线（原来由 touch_init() 顺手建，现在提前且幂等，约 1ms）。
        ⚠ rtc_init() 幂等：两个分支里各自还会调一次（兜住这里失败的情况），
@@ -667,22 +667,22 @@ void app_main(void)
     }
     boot_trace_mark("rtc-early");
 
-    /* ② 读一次请求位 → 缓存本次世界 → **立刻清零**（一次性请求）。
-       请求被消费后，里世界内任何崩溃/看门狗复位都会自动回表世界。 */
+    /* ② 读一次请求位 → 缓存本次运行域 → **立刻清零**（一次性请求）。
+       请求被消费后，飞地内任何崩溃/看门狗复位都会自动回交互域。 */
     bool want_inner = (fw_world_boot_request_consume() == FW_WORLD_INNER);
 
     /* 【调试】quickconfig BOOT_TO_INNER：无视 RTC 请求位，本次启动直接进
-       里世界分支。放在**分派点**而不是"进表世界 2 秒后再写请求位重启"，
+       飞地分支。放在**分派点**而不是"进交互域 2 秒后再写请求位重启"，
        因为这里什么都还没初始化：不必保存播放现场、不必关 DAC，也不多花
        一次重启（早期版本 SYNC_AUTOSTART 就是这么绕的）。
        ⚠ 纯调试开关，正常固件绝不能开（开了就永远进不了播放器）。 */
 #if QCONF_BOOT_TO_INNER
-    ESP_LOGW(TAG, "BOOT_TO_INNER: 本次启动直接进更多功能（忽略 RTC 请求位）");
+    ESP_LOGW(TAG, "BOOT_TO_INNER: 本次启动直接进安全飞地（忽略 RTC 请求位）");
     want_inner = true;
 #endif
 
     if (want_inner) {
-        /* 里世界：最小初始化 + 更多功能界面；返回后 LVGL 任务继续跑（不在这里重启） */
+        /* 飞地：最小初始化 + 安全飞地界面；返回后 LVGL 任务继续跑（不在这里重启） */
         inner_world_app_run();
     } else {
         player_app_main();

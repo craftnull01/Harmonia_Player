@@ -585,7 +585,7 @@ static esp_err_t uac_audio_prepare(void)
         }
     }
 
-    /* 里世界 DAC EQ（与蓝牙接收共用一套），与播放器 EQ 互不影响 */
+    /* 飞地 DAC EQ（与蓝牙接收共用一套），与播放器 EQ 互不影响 */
     char eq_name[EQ_FILE_NAME_MAX];
     eq_preset_t preset;
     if (config_store_get_dac_eq(eq_name, sizeof(eq_name), &preset)) {

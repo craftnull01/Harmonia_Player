@@ -19,7 +19,7 @@ extern "C" {
  * - 息屏 = 屏幕全黑（亮度 0）+ 挂起 LVGL（停止刷屏、触摸轮询与 LVGL 时间）
  *          + CPU 固定频率（esp_pm_configure 强制 max=min）：基础 80MHz，
  *            蓝牙音频或采样率 >48k 的播放提到 160MHz（两条同时成立仍 160）。
- *          仅当表世界、息屏、未播放、非安静模式、无性能需求且蓝牙关闭时，
+ *          仅当交互域、息屏、未播放、非安静模式、无性能需求且蓝牙关闭时，
  *          才额外打开自动 light sleep（tickless idle）；其余状态固定频率并禁用
  *          light sleep。下键 GPIO61 与上键 AXP2101 INT（GPIO49）都配低电平
  *          唤醒；按键任务空闲阻塞、活跃期才 20ms 轮询（见 button_service）。

@@ -88,7 +88,7 @@ NightPlayerNanoInfoScanner\bin\Release\net48\
 - 右上：进度、已用时间/预估剩余、写入/跳过/警告/失败计数；
 - 右下：运行日志（可按「只看警告 / 只看错误」过滤、清空、保存）；
 - 顶部「写入 WiFi 对时信息」：把 WiFi 名称/密码/NTP 写进 `<音乐库>\.ecov\wifi.txt`，
-  与旧工具行为一致，供播放器「更多功能 → WiFi 对时」读取；
+  与旧工具行为一致，供播放器「安全飞地 → WiFi 对时」读取；
 - 所有提示/确认框都是自绘 WPF 对话框（居中于父窗口），不再用系统 MessageBox 的经典样式。
 
 ![WiFi 对时配置](docs/ui-wifi.png)

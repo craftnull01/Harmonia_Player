@@ -57,7 +57,7 @@ esp_err_t sd_card_deinit(void);
 
 /** @brief 以**原始块设备**方式初始化 SDMMC（不挂载 FATFS）
  *
- * 只给「里世界」固件的 USB 传歌用（core/system/usb_msc.c）：电脑要直接读写
+ * 只给「飞地」固件的 USB 传歌用（core/system/usb_msc.c）：电脑要直接读写
  * 卡的扇区，固件这边就不能再挂 FATFS。顺序：
  *   1. 若当前已挂载 FATFS，先 sd_card_deinit() 卸载；
  *   2. 按与 sd_card_init() **完全相同**的引脚/总线参数初始化 SDMMC 主机与卡；

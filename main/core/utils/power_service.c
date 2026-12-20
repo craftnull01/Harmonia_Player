@@ -27,13 +27,13 @@
 #include "core/utils/fake_shutdown.h"
 #include "core/utils/task_psram.h"
 
-/* 播放器（表世界）专属：音频链路。合并固件里这些符号**总是**存在（两个世界编进
-   同一个 app），但里世界分支从不调用它们——分支隔离由下面的运行时判断保证。 */
+/* 播放器（交互域）专属：音频链路。合并固件里这些符号**总是**存在（两个运行域编进
+   同一个 app），但飞地分支从不调用它们——分支隔离由下面的运行时判断保证。 */
 #include "core/hardware/audio/audio.h"
 #include "core/hardware/audio/mp3_player.h"
 #include "core/hardware/bt/bt_service.h"   /* bt_service_is_enabled()：BT 开启时不自动 light sleep */
 
-#include "core/system/fw_switch.h"   /* fw_world_is_inner()：运行时世界判断 */
+#include "core/system/fw_switch.h"   /* fw_world_is_inner()：运行时运行域判断 */
 
 #include "driver/gpio.h"
 #include "esp_err.h"
@@ -190,9 +190,9 @@ static bool s_applied_light_sleep = false;
    不是 S3 的 deepsleep 伪关机。
    ⚠ 放在变量定义之后：需要读 s_screen_off / s_quiet。 */
 /* 是否正在播放音频。
-   ⚠ 里世界分支不初始化播放引擎：它永远"不在播放"，息屏后按超时关机的规则
-   因此与表世界一致（表世界：息屏 + 不在播放 + 未充电 → 10 分钟关机）。
-   ⚠ 合并固件后这必须是**运行时**判断（编译期已无法区分两个世界）。 */
+   ⚠ 飞地分支不初始化播放引擎：它永远"不在播放"，息屏后按超时关机的规则
+   因此与交互域一致（交互域：息屏 + 不在播放 + 未充电 → 10 分钟关机）。
+   ⚠ 合并固件后这必须是**运行时**判断（编译期已无法区分两个运行域）。 */
 static bool power_service_is_playing(void)
 {
     if (fw_world_is_inner()) {
@@ -202,7 +202,7 @@ static bool power_service_is_playing(void)
 }
 
 /* 是否处于暂停播放（PAUSED）。只用于"暂停 → 时钟显示10分钟 → 息屏 → 再10分钟
-   自动关机"这条规则的门控；停止（IDLE）不算暂停。里世界不初始化播放引擎。 */
+   自动关机"这条规则的门控；停止（IDLE）不算暂停。飞地不初始化播放引擎。 */
 static bool power_service_is_paused(void)
 {
     if (fw_world_is_inner()) {
@@ -224,7 +224,7 @@ static bool power_service_needs_hires_clk(void)
 }
 
 /* 是否允许自动 light sleep（tickless idle）：
-   仅「表世界 + 息屏且 LVGL 已挂起 + 未播放 + 非安静模式 + 无声卡/蓝牙性能
+   仅「交互域 + 息屏且 LVGL 已挂起 + 未播放 + 非安静模式 + 无声卡/蓝牙性能
    需求 + 蓝牙未开启」时打开。蓝牙控制器未配置睡眠（CONFIG_BT_CTRL_SLEEP_ENABLE
    未开），BT 开启时保守保持常醒，避免影响连接/音频。上键靠按键任务 20ms
    轮询补偿，下键 GPIO61 低电平唤醒（见 power_service_init）。 */

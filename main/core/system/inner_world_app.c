@@ -27,9 +27,9 @@
 
 static const char *TAG = "inner_world_app";
 
-/* 亮度：与表世界一致，直接用用户配置值（config_store 已把下限钳到
+/* 亮度：与交互域一致，直接用用户配置值（config_store 已把下限钳到
    CONFIG_STORE_BRIGHTNESS_MIN=16，不会全黑）。2026-11-16 按用户要求去掉
-   原先"里世界至少 96"的抬亮——两套固件亮度必须一致，否则从里世界回表世界
+   原先"飞地至少 96"的抬亮——两套固件亮度必须一致，否则从飞地回交互域
    会突然变暗/变亮。 */
 
 /* ------------------------------------------------------------------ */
@@ -40,15 +40,15 @@ static void on_touch_ready(esp_lcd_touch_handle_t tp, void *ctx)
 {
     (void)ctx;
     lvgl_port_set_touch_handle(tp);
-    ESP_LOGI(TAG, "touch ready（可点九宫格 / 回到播放器）");
+    ESP_LOGI(TAG, "touch ready（可点九宫格 / 返回交互域）");
 }
 
 /* ------------------------------------------------------------------ */
-/* 按键（2026-11 接入，与表世界同一套 button_service）                  */
+/* 按键（2026-11 接入，与交互域同一套 button_service）                  */
 /* ------------------------------------------------------------------ */
-/* 里世界不放歌，按键只承担两件事：
+/* 飞地不放歌，按键只承担两件事：
    · 任意键 = 用户活动（刷新自动息屏计时）+ 息屏时亮屏；
-   · 上键长按 = 关机，走与表世界完全相同的 fake_shutdown_user_off：
+   · 上键长按 = 关机，走与交互域完全相同的 fake_shutdown_user_off：
      插着充电器 → 保存后重启进充电界面；没插电 → PMU 真断电。
    ⚠ USB 传歌期间禁止关机：SD 已被 TinyUSB 以裸块设备接管，
      sd_card_deinit() 会在错误状态下动它，且电脑端会看到"卡被拔掉"。 */
@@ -74,7 +74,7 @@ static void on_button_event(button_event_t event, void *ctx)
         break;
 
     case BUTTON_EVENT_BOTH:
-        /* 双键：手动息屏/亮屏（里世界没有时钟锁屏，直接切换） */
+        /* 双键：手动息屏/亮屏（飞地没有时钟锁屏，直接切换） */
         power_service_screen_toggle();
         break;
 
@@ -107,14 +107,14 @@ static void on_button_event(button_event_t event, void *ctx)
 
 void inner_world_app_run(void)
 {
-    ESP_LOGI(TAG, "=== 里世界分支启动：world=%s, running partition=%s ===",
+    ESP_LOGI(TAG, "=== 飞地分支启动：world=%s, running partition=%s ===",
              fw_world_name(), fw_running_partition_label());
 
     /* ① 回退纪律（2026-11-24 起由 App 自己保证）：
-          "本次进里世界"的 RTC 请求位是**一次性**的，`app_main` 在分派到本函数
+          "本次进飞地"的 RTC 请求位是**一次性**的，`app_main` 在分派到本函数
           之前就已经把它清 0 了（日志 `fw_switch: boot request: rtc03=0x01 ->
-          inner world (flags kept 0x00)`），所以里世界内任何崩溃/断电/看门狗复位，
-          下次启动都会回表世界。
+          inner world (flags kept 0x00)`），所以飞地内任何崩溃/断电/看门狗复位，
+          下次启动都会回交互域。
           ⚠ 因此不得在 rtc_init 之前访问 RTC / I²C0：那时 I²C0 还没建起来，
              只会打一条 "RTC unavailable" 的假警告。真正的清理放在 rtc_init 之后
              （见下面 ② 的 fw_switch_clear_boot_flags）。 */
@@ -123,7 +123,7 @@ void inner_world_app_run(void)
           触摸 → PMU/RTC（都挂 I²C0，总线由 touch_init 建立）→ SD）。
           SD 在这里先以 FATFS 挂载；进 USB 传歌时 sd_card_raw_init() 会把它
           卸载掉。（卡不存在不致命）
-          ⚠ deep_worker 必须在这一步的**最前面**创建（与表世界同一条纪律：内部
+          ⚠ deep_worker 必须在这一步的**最前面**创建（与交互域同一条纪律：内部
           RAM 在开机末期碎片化，晚创建会静默失败，息屏/关机全部失效）。 */
     ESP_LOGI(TAG, "init: config_store");
     config_store_init();
@@ -138,7 +138,7 @@ void inner_world_app_run(void)
     /* 默认封面展开成 RGB565（播放页第二页要用）：必须**在 system_font_init()
        之前**做——font 分区的 flash mmap 会干扰 XIP-from-PSRAM 的 .rodata 映射，
        之后再大量写 PSRAM 曾触发过 access fault（见 default_cover.h 与
-       §7.7）。表世界在同一个位置做同一件事。 */
+       §7.7）。交互域在同一个位置做同一件事。 */
     (void)default_cover_img();
 
     ESP_LOGI(TAG, "init: system font");
@@ -152,14 +152,14 @@ void inner_world_app_run(void)
     battery_init();   /* AXP2101：电池与充电状态（限充配置由 PMU 自己保持） */
     rtc_init();       /* PCF85063A：时间（app_main 已初始化过，幂等；失败时
                          这里会再试一次） */
-    /* 清掉 RTC RAM_byte(0x03) 里的一次性启动标志（世界请求位 + 充电界面位）：
-       · 世界请求位正常已由 app_main 的 fw_world_boot_request_consume() 消费；
-       · bit2（进充电界面）只给表世界用，里世界不实现充电界面，直接清掉，
+    /* 清掉 RTC RAM_byte(0x03) 里的一次性启动标志（运行域请求位 + 充电界面位）：
+       · 运行域请求位正常已由 app_main 的 fw_world_boot_request_consume() 消费；
+       · bit2（进充电界面）只给交互域用，飞地不实现充电界面，直接清掉，
          避免陈旧标志把下次启动带进充电界面。 */
     fw_switch_clear_boot_flags();
     sd_card_init();   /* 失败不阻塞：列表会显示「无 SD 卡」，传歌会提示 */
 
-    /* ③ 点亮屏幕：先渲染"黑底 + 里世界界面"，再给亮度（与表世界开机同一套
+    /* ③ 点亮屏幕：先渲染"黑底 + 飞地界面"，再给亮度（与交互域开机同一套
           防白屏顺序：面板此刻亮度仍是 0）。亮度 = 用户配置值（见文件头注释）。 */
     const uint8_t brightness = config_store_get_brightness();
 
@@ -175,14 +175,14 @@ void inner_world_app_run(void)
         display_set_brightness(brightness);
         lvgl_port_unlock();
     } else {
-        ESP_LOGE(TAG, "获取 LVGL 锁失败：里世界界面未创建");
+        ESP_LOGE(TAG, "获取 LVGL 锁失败：飞地界面未创建");
         return;
     }
 
-    /* ④ 按键 + 电源服务（2026-11 接入，与表世界一致）：
+    /* ④ 按键 + 电源服务（2026-11 接入，与交互域一致）：
           · button_service：上键长按关机、双键息屏、任意键亮屏；
           · power_service：亮屏 320MHz / 息屏 80MHz、无操作自动息屏、
-            以及"息屏 + 未充电 + 不在播放（里世界永远不在播放）持续
+            以及"息屏 + 未充电 + 不在播放（飞地永远不在播放）持续
             CONFIG_PAUSE_AUTO_SHUTDOWN_MIN 分钟 → 关机"。
           ⚠ 这两步必须在界面创建之后（power_service 以初始化时刻为活动基准，
             且要在 LVGL 可用之后才能注册触摸活动回调）。 */
@@ -191,9 +191,9 @@ void inner_world_app_run(void)
     button_service_register_cb(on_button_event, NULL);
     power_service_init();
 
-    /* ⑤ 性能监视（内存 + 双核 CPU + 帧率，串口每 2s）：与表世界同一套代码，
-          仅 debug 变体开（CONFIG_PERFORMANCE_MONITOR 由 variant 决定，里世界不再
-          单独关掉）。栈在 PSRAM，里世界内部 RAM 本来就富余。
+    /* ⑤ 性能监视（内存 + 双核 CPU + 帧率，串口每 2s）：与交互域同一套代码，
+          仅 debug 变体开（CONFIG_PERFORMANCE_MONITOR 由 variant 决定，飞地不再
+          单独关掉）。栈在 PSRAM，飞地内部 RAM 本来就富余。
           ⚠ 放在 power_service 之后：监视任务的第一次采样要等 1.2s，
             此时电源状态机已经就绪，读数才有意义。 */
 #ifdef CONFIG_PERFORMANCE_MONITOR
@@ -202,7 +202,7 @@ void inner_world_app_run(void)
 #endif
 
     /* ⑥ app_main 到此返回：LVGL 任务继续渲染，触摸事件驱动九宫格功能格与
-          「回到播放器」格。功能结束后（USB 传歌保持到重启等）
+          「返回交互域」格。功能结束后（USB 传歌保持到重启等）
           都不需要本函数再做任何事。 */
-    ESP_LOGI(TAG, "更多功能就绪：USB传歌 / USB声卡 / 回到播放器（九宫格）");
+    ESP_LOGI(TAG, "安全飞地就绪：USB传歌 / USB声卡 / 返回交互域（九宫格）");
 }

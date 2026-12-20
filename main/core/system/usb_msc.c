@@ -106,7 +106,7 @@ usb_msc_result_t usb_msc_start(void)
     }
 
     /* ① SD 卡切到原始块设备模式（内部会先卸载 FATFS）。
-          这一步之后里世界不能再访问 /sdcard。 */
+          这一步之后飞地不能再访问 /sdcard。 */
     sdmmc_card_t *card = NULL;
     esp_err_t err = sd_card_raw_init(&card);
     if (err != ESP_OK || card == NULL) {

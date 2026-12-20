@@ -118,7 +118,7 @@ extern "C" {
  *     由 config_store_check_firmware_changed() 检测，会清空最后歌曲/秒数/
  *     随机位置并强制第一首暂停（见 player_controller_init）。
  *   - EQ 预设选择 eq_name + eq_data（.eq 文件名 + 解析参数，无 EQ 时名字为空：
- *     用户在蓝牙设置页 / 更多功能页的 EQ 入口选择 /sdcard/.musicfx 下的 EQ
+ *     用户在蓝牙设置页 / 安全飞地页的 EQ 入口选择 /sdcard/.musicfx 下的 EQ
  *     文件后，把解析
  *     得到的参数数据一并存入 NVS，开机直接恢复 DSP 状态，不依赖 SD 卡上
  *     的 .eq 文件仍存在，见 FUTURE_PLAN 第 10 点 / core/hardware/audio/eq）
@@ -551,10 +551,10 @@ bool config_store_get_eq(char *name, size_t name_size, eq_preset_t *preset_out);
 void config_store_set_eq(const char *name, const eq_preset_t *preset);
 
 /* ------------------------------------------------------------------ */
-/* 里世界 DAC 模式设置（USB 声卡，2026-11）                              */
+/* 飞地 DAC 模式设置（USB 声卡，2026-11）                              */
 /* ------------------------------------------------------------------ */
 /*
- * 需求（2026-11）：里世界的 USB 声卡模式
+ * 需求（2026-11）：飞地的 USB 声卡模式
  *   - 使用**一套独立的 DAC EQ**（与播放器的 EQ 互不影响）；
  *   - 音量单独记忆一套（下次进入恢复）。
  *
@@ -564,7 +564,7 @@ void config_store_set_eq(const char *name, const eq_preset_t *preset);
  *   nvs_set_*（见 ideas_and_exps/NVS_WRITE_BUDGET.md）。
  */
 
-/** 里世界 DAC 模式（音量的存储维度） */
+/** 飞地 DAC 模式（音量的存储维度） */
 typedef enum {
     CONFIG_STORE_DAC_MODE_UAC = 0,  /**< USB 声卡（UAC2） */
     CONFIG_STORE_DAC_MODE_COUNT,
@@ -580,7 +580,7 @@ uint8_t config_store_get_dac_volume(config_store_dac_mode_t mode);
 void config_store_set_dac_volume(config_store_dac_mode_t mode, uint8_t vol);
 
 /**
- * @brief 读取里世界 DAC EQ（USB 声卡使用）
+ * @brief 读取飞地 DAC EQ（USB 声卡使用）
  *
  * @param[out] name        .eq 文件名缓冲（可 NULL）
  * @param[in]  name_size   name 缓冲大小

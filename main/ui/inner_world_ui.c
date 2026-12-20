@@ -56,7 +56,7 @@ static const char *TAG = "inner_world";
 #define IW_OK          lv_color_hex(0x7DE08A)
 
 /* 两页的页面名（状态栏中间那行，随 tab 切换） */
-#define IW_TITLE_GRID  "更多功能"
+#define IW_TITLE_GRID  "安全飞地"
 #define IW_TITLE_PLAY  "播放控制"
 
 /* USB 传歌（MSC）全屏层的尺寸：沿用原来的居中卡片布局 */
@@ -72,7 +72,7 @@ static const char *TAG = "inner_world";
 typedef enum {
     IW_CELL_UAC = 0,     /* 1 号位：USB声卡（UAC2） */
     IW_CELL_USB_MSC,     /* 2 号位：USB传歌 */
-    IW_CELL_RESTART,     /* 9 号位：回到播放器 */
+    IW_CELL_RESTART,     /* 9 号位：返回交互域 */
     IW_CELL_COUNT
 } iw_cell_id_t;
 
@@ -86,7 +86,7 @@ static lv_obj_t *s_grid_page = NULL;   /* 第 1 页 */
 
 static iw_mode_t s_mode = IW_MODE_NONE;
 
-/* 九宫格里受"模式占用"影响的格子（回到播放器始终可用） */
+/* 九宫格里受"模式占用"影响的格子（返回交互域始终可用） */
 typedef struct {
     lv_obj_t *obj;
     const char *name;      /* Toast 里显示的功能名 */
@@ -177,11 +177,11 @@ static void iw_ctrl_volume_flush(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* 回到播放器（表世界）                                                  */
+/* 返回交互域（退出飞地）                                                */
 /* ------------------------------------------------------------------ */
 
 /* 重启前的收尾：停掉正在工作的 DAC 模式 → 关 DAC。
-   ⚠ 顺序不能反（用户 2026-11 明确要求"重启到另一个世界前先停 CS43131"）：
+   ⚠ 顺序不能反（用户 2026-11 明确要求"重启到另一个运行域前先停 CS43131"）：
      · USB 声卡：先让播放任务停下来，否则它还在往 I2S 写，会打断下面
        audio_shutdown 的 pop-free 掉电序列（耳机里会"咔哒"一声）；
      · 最后才关 DAC（软斜坡静音 → 关耳放 → 关 ASP → 关晶振 → 停 I2S）。 */
@@ -196,16 +196,16 @@ static void iw_shutdown_before_switch(void)
 }
 
 /* 确认后的动作：铺加载层并刷一帧（复位期间 AMOLED 不清屏，这帧会一直留到
-   播放器画出第一帧）→ 停 DAC → 重启。 */
+   交互域画出第一帧）→ 停 DAC → 重启。 */
 static void iw_restart_ok_cb(void *arg)
 {
     (void)arg;
-    ui_busy_show("正在回到播放器");
+    ui_busy_show("正在恢复日常模式");
     lv_refr_now(NULL);
 
     iw_shutdown_before_switch();
 
-    ESP_LOGI(TAG, "回到播放器：重启（请求位已清 → 播放器分支）");
+    ESP_LOGI(TAG, "返回交互域：重启（请求位已清 → 交互域分支）");
     vTaskDelay(pdMS_TO_TICKS(150));   /* 让日志先出去 */
     esp_restart();
 }
@@ -213,10 +213,8 @@ static void iw_restart_ok_cb(void *arg)
 void inner_world_ui_request_restart(void)
 {
     ui_confirm_cfg_t cfg = {
-        .title = "回到播放器",
-        .body = (usb_msc_is_active() || s_mode == IW_MODE_MSC) ?
-                    "请先在电脑上安全弹出 SD 卡，\n再重启回到播放器。" :
-                    "切换需要重启，\n当前模式会停止。",
+        .title = "返回交互域",
+        .body = "正在销毁飞地\n设备即将返回",
         .ok_text = "重启",
         .ok_cb = iw_restart_ok_cb,
     };
@@ -310,7 +308,7 @@ static void iw_start_uac(void)
 /* USB 传歌（MSC）：独立的惰性全屏层                                     */
 /* ------------------------------------------------------------------ */
 
-/* 全屏层的「回到播放器」按钮回调：包一层，与九宫格第 9 格走同一个确认流程 */
+/* 全屏层的「返回交互域」按钮回调：包一层，与九宫格第 9 格走同一个确认流程 */
 static void iw_usb_restart_cb(lv_event_t *e)
 {
     (void)e;
@@ -376,7 +374,7 @@ static void usb_ui_create(void)
 
     /* 两条操作提示：各占**一整行、不换行**（label 不设宽度 → 按文本自适应，
        用 TOP_MID 居中）。原先把长句设成 352px 换行，折行后第二行会压到卡片
-       底部、被「回到播放器」按钮盖住（2026-11 用户截图反馈）。 */
+       底部、被「返回交互域」按钮盖住（2026-11 用户截图反馈）。 */
     lv_obj_t *hint1 = lv_label_create(card);
     lv_label_set_text(hint1, "若电脑未识别请把插头翻面");
     lv_obj_set_style_text_font(hint1, UI_SYSTEM_FONT, 0);
@@ -405,7 +403,7 @@ static void usb_ui_create(void)
     lv_obj_add_event_cb(btn, iw_usb_restart_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *btn_lbl = lv_label_create(btn);
-    lv_label_set_text(btn_lbl, "回到播放器");
+    lv_label_set_text(btn_lbl, "返回交互域");
     lv_obj_set_style_text_font(btn_lbl, UI_SYSTEM_FONT, 0);
     lv_obj_set_style_text_color(btn_lbl, lv_color_black(), 0);
     lv_obj_center(btn_lbl);
@@ -530,7 +528,7 @@ static void iw_cell_click_cb(lv_event_t *e)
     const iw_cell_id_t id = (iw_cell_id_t)(intptr_t)lv_event_get_user_data(e);
     const iw_cell_t *cell = &s_cells[id];
 
-    /* 已被某个模式占用：只弹提示（回到播放器 除外）。
+    /* 已被某个模式占用：只弹提示（返回交互域 除外）。
        ⚠ Toast 是"内容自适应宽度"（LV_SIZE_CONTENT），文字太长会顶到屏幕边，
          所以这里只留 13 个字左右（24px×13 ≈ 312px + 内边距/倒计时环 ≈ 380px）。 */
     if (s_mode != IW_MODE_NONE && !cell->allow_in_mode) {
@@ -603,10 +601,10 @@ static void iw_grid_page_create(void)
     ui_grid_cell_create(grid);
     ui_grid_cell_create(grid);
 
-    /* 9 号位：回到播放器（世界请求位已被 app_main 消费 → 重启即回播放器分支）。
+    /* 9 号位：返回交互域（运行域请求位已被 app_main 消费 → 重启即回播放器分支）。
        ⚠ 文字宽 120px > 格子 116px，字距收到 -1px 才放得下。 */
     iw_cell_add(grid, IW_CELL_RESTART, LV_SYMBOL_POWER, &lv_font_montserrat_24,
-                "回到播放器", -1, true);
+                "返回交互域", -1, true);
 
 }
 
@@ -739,7 +737,7 @@ void inner_world_ui_create(void)
         s_mode_timer = lv_timer_create(iw_mode_tick_cb, 500, NULL);
     }
 
-    ESP_LOGI(TAG, "更多功能界面已创建（两页：九宫格 / 播放页 + 状态栏）");
+    ESP_LOGI(TAG, "安全飞地界面已创建（两页：九宫格 / 播放页 + 状态栏）");
 
 #if QCONF_INNER_USB_AUTOSTART
     /* 【调试】无人值守验证 USB 传歌：起来后直接进 USB 模式（等价于

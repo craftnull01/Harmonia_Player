@@ -12,7 +12,7 @@
         firmware/manifest.json              分区表元数据（安装器按它决定写哪里、写什么）
         firmware/bootloader.bin
         firmware/partition-table.bin
-        firmware/factory.bin                app 分区（表世界 + 里世界分支）
+        firmware/factory.bin                app 分区（交互域 + 飞地分支）
         firmware/cdrom.bin                  电脑版工具镜像（可选）
         firmware/font.npf                   系统字库（可选）
         安装说明.txt

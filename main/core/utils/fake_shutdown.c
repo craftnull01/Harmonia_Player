@@ -22,9 +22,9 @@
 #include "core/utils/deep_worker.h"
 #include "core/utils/power_service.h"
 
-/* 表世界专属：播放现场/解码/I2S+DAC。合并固件里这些模块**总是**编进镜像
-   （两个世界在同一个 app），里世界分支靠 fw_world_is_inner() 在运行时挡住
-   调用——里世界不初始化播放引擎与音频，绝不能碰这些接口。 */
+/* 交互域专属：播放现场/解码/I2S+DAC。合并固件里这些模块**总是**编进镜像
+   （两个运行域在同一个 app），飞地分支靠 fw_world_is_inner() 在运行时挡住
+   调用——飞地不初始化播放引擎与音频，绝不能碰这些接口。 */
 #include "core/hardware/audio/audio.h"
 #include "core/hardware/audio/mp3_player.h"
 #include "core/player/player_controller.h"
@@ -155,7 +155,7 @@ static void fake_shutdown_run(void *arg)
 
     /* 2. 保存现场：先存播放位置（内部会写一次配置槽位 blob），再补写
           "延迟落盘"的亮度/音量（顺序同旧版：反过来会多写一次 4KB 页）。
-          ⚠ 里世界没有播放现场（播放引擎未初始化），只落配置。 */
+          ⚠ 飞地没有播放现场（播放引擎未初始化），只落配置。 */
     if (!fw_world_is_inner()) {
         player_controller_save_last_position();
     }
@@ -234,7 +234,7 @@ static void fake_shutdown_run(void *arg)
     fake_shutdown_ui_show("关机失败，请长按电源键 4 秒");
 
     /* 关机失败：设备会继续运行，必须把刚被"优雅关掉"的音频重新拉起来，
-       否则出现"机器还开着但完全没声音"的假故障（里世界没有音频，跳过） */
+       否则出现"机器还开着但完全没声音"的假故障（飞地没有音频，跳过） */
     if (!fw_world_is_inner()) {
         audio_recover_after_failed_shutdown();
     }
@@ -267,7 +267,7 @@ static void fake_charge_ui_run(void *arg)
     const int64_t t_shown_us = esp_timer_get_time();
     ESP_LOGI(TAG, "charge-ui switch: UI shown, saving data");
 
-    /* 保存配置与播放现场：里世界没有播放现场（播放引擎未初始化），只落配置。 */
+    /* 保存配置与播放现场：飞地没有播放现场（播放引擎未初始化），只落配置。 */
     if (!fw_world_is_inner()) {
         player_controller_save_last_position();
     }
@@ -276,7 +276,7 @@ static void fake_charge_ui_run(void *arg)
     if (!fw_world_is_inner()) {
         /* 停解码 → CS43131 pop-free 掉电 → 停 I2S。
            ⚠ 不做这步：复位瞬间 I2S 时钟直接停掉，而 DAC/耳放仍在上电状态，会在
-             耳机里留下一声爆音（充电界面与里世界都不初始化音频，余音会一直挂着）。 */
+             耳机里留下一声爆音（充电界面与飞地都不初始化音频，余音会一直挂着）。 */
         player_controller_shutdown_audio_for_switch();
     }
 

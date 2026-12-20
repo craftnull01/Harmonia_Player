@@ -115,10 +115,10 @@ static lv_obj_t *notif_bar = NULL;
 
 /* 调用方个性化配置（拷贝一份：调用方可能传栈上结构体）。
    默认（cfg==NULL）= 播放器行为：音量走配置槽位/蓝牙设备记忆，蓝牙与设置按钮可用。
-   更多功能页传 dac_mode=true + volume_* 回调（见 ui/notification_panel.h）。 */
+   安全飞地页传 dac_mode=true + volume_* 回调（见 ui/notification_panel.h）。 */
 static notif_cfg_t s_cfg;
 
-/* 当前音量档位：有 volume_get 回调时以它为准（更多功能页 = DAC 档位） */
+/* 当前音量档位：有 volume_get 回调时以它为准（安全飞地页 = DAC 档位） */
 static uint8_t notif_volume_level(void)
 {
     return (s_cfg.volume_get != NULL) ? s_cfg.volume_get()
@@ -345,7 +345,7 @@ static void notif_apply_brightness(uint8_t brightness)
    睡眠定时音量渐降期间手动调节 → 用户接管，静默取消渐降（保持新音量不再
    自动降低）。档位未变时直接跳过（滑动未跨格时避免频繁写 I2C）。
    ⚠ 落盘策略同亮度：拖动中不写 flash，松手/静默后由 flush 统一写一次。
-   ⚠ 更多功能页（dac_mode）走 volume_set 回调：音量直接作用于 DAC 当前档位，
+   ⚠ 安全飞地页（dac_mode）走 volume_set 回调：音量直接作用于 DAC 当前档位，
      是否同步给蓝牙对端（AVRCP 绝对音量）也由该回调决定。 */
 static void notif_apply_volume(uint8_t level)
 {
@@ -375,7 +375,7 @@ static void notif_apply_volume(uint8_t level)
 /* 松手时把拖动期间累积的亮度/音量一次落盘（force：不等 500ms 静默）。
    写 flash 的 5~20ms 落在"手指刚抬起"这一刻，是用户可感知最小的位置。
    ⚠ 亮度与（播放器的）音量都在 config_store 里，一次 flush_pending 结算；
-   更多功能页的 DAC 音量由 volume_flush 回调写它自己的 NVS 键。 */
+   安全飞地页的 DAC 音量由 volume_flush 回调写它自己的 NVS 键。 */
 static void notif_apply_pending_flush(void)
 {
     config_store_flush_pending(true);
@@ -446,7 +446,7 @@ static void notif_refresh_brightness_ui(uint8_t brightness)
 static void notif_config_changed_cb(void *ctx)
 {
     (void)ctx;
-    /* 音量数据源 = 当前音量档位（播放器：audio 当前档；更多功能：DAC 档位） */
+    /* 音量数据源 = 当前音量档位（播放器：audio 当前档；安全飞地：DAC 档位） */
     uint8_t vol = notif_volume_level();
     if (vol != s_header_last_volume) {
         notif_show_volume_temp(vol);
@@ -495,7 +495,7 @@ static void notif_refresh_date_ui(void)
 
 /* 左下方媒体卡：当前歌曲封面/歌名 + 位深数值 + 采样率数值（不显示文字标签）。
    封面变化由 now_playing_set_cover_cb 回调实时推送；文字每秒随蓝牙状态
-   timer 刷新（文字没变时不重绘）。dac_mode（更多功能页）里播放器未初始化，
+   timer 刷新（文字没变时不重绘）。dac_mode（安全飞地页）里播放器未初始化，
    只显示占位文字，不去读 player_controller / mp3_player。 */
 static void notif_refresh_media_ui(void)
 {
@@ -580,7 +580,7 @@ static void notif_battery_timer_cb(lv_timer_t *timer)
 /* 左列第二个按钮（设置）：收起通知栏后打开全屏设置菜单（lv_menu）。
    点击设置按钮时通知栏保持展开状态，由菜单覆盖其上（菜单创建晚于
    通知栏，位于更上层），视觉上直接"进入设置"。
-   ⚠ 更多功能页（dac_mode）没有设置菜单：那个按钮在 content_create 里
+   ⚠ 安全飞地页（dac_mode）没有设置菜单：那个按钮在 content_create 里
      已经清掉 CLICKABLE（点了完全无反应，连事件都不会派发）。 */
 static void settings_btn_cb(lv_event_t *e)
 {
@@ -593,7 +593,7 @@ static void settings_btn_cb(lv_event_t *e)
 /* 刷新睡眠定时开关按钮配色：开启 = 黄色高亮底 + 黑字（醒目"激活"），
    关闭 = 深灰底 + 白字（与其它圆形按钮一致）。 */
 /* 蓝牙开关按钮：0=关闭、1=开启未连接、2=已连接（颜色区分）。
-   ⚠ 更多功能页（dac_mode）里蓝牙是 Sink 角色、没有 Source 开关：恒为 0
+   ⚠ 安全飞地页（dac_mode）里蓝牙是 Sink 角色、没有 Source 开关：恒为 0
      （深灰=禁用视觉），点击只弹 Toast。 */
 static int notif_bt_btn_state_now(void)
 {
@@ -632,7 +632,7 @@ static void notif_refresh_bt_btn(void)
 
 /* 蓝牙按钮：点击开/关蓝牙；长按弹出设备列表快速连接。
    长按后松开 LVGL 仍会发送 CLICKED，用 s_bt_long_pressed 忽略。
-   ⚠ 更多功能页（dac_mode）：这里是蓝牙「接收」（A2DP Sink）角色，
+   ⚠ 安全飞地页（dac_mode）：这里是蓝牙「接收」（A2DP Sink）角色，
      **没有** Source 开关可切 —— 按钮在 content_create 里已清掉 CLICKABLE，
      点了完全无反应（无 Toast、无按下高亮）。 */
 static void bt_btn_cb(lv_event_t *e)
@@ -1018,7 +1018,7 @@ static void header_create(void)
     lv_obj_set_style_text_align(header_batt_label, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_align_to(header_batt_label, settings_btn, LV_ALIGN_OUT_LEFT_MID, -16, 0);
 
-    /* 更多功能页没有设置菜单：置灰并清掉 CLICKABLE（点了无反应） */
+    /* 安全飞地页没有设置菜单：置灰并清掉 CLICKABLE（点了无反应） */
     if (s_cfg.dac_mode) {
         lv_obj_set_style_opa(settings_btn, LV_OPA_50, 0);
         lv_obj_clear_flag(settings_btn, LV_OBJ_FLAG_CLICKABLE);
@@ -1072,7 +1072,7 @@ static void content_create(void)
     lv_obj_align(chev, LV_ALIGN_RIGHT_MID, -16, 0);
     lv_obj_clear_flag(chev, LV_OBJ_FLAG_CLICKABLE);
 
-    /* 更多功能页：蓝牙卡片置灰并清掉 CLICKABLE（点了无反应） */
+    /* 安全飞地页：蓝牙卡片置灰并清掉 CLICKABLE（点了无反应） */
     if (s_cfg.dac_mode) {
         lv_obj_set_style_opa(s_bt_card, LV_OPA_50, 0);
         lv_obj_clear_flag(s_bt_card, LV_OBJ_FLAG_CLICKABLE);

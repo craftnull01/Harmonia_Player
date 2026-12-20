@@ -18,19 +18,19 @@
   "QuickConfigs": [
     {
       "Name": "BOOT_TO_INNER",
-      "Description": "【调试】本次启动直接进「更多功能」（里世界）分支：在 app_main 的世界分派处生效，无视 RTC 请求位、不写 RTC、不重启（所以没有多余的一次重启与 2 秒等待）。用于只迭代里世界界面/功能。由 idfc build -qc BOOT_TO_INNER 临时启用，不走 Kconfig、不触发 reconfigure，验证完再普通 build 一次即可恢复。"
+      "Description": "【调试】本次启动直接进「安全飞地」（飞地）分支：在 app_main 的运行域分派处生效，无视 RTC 请求位、不写 RTC、不重启（所以没有多余的一次重启与 2 秒等待）。用于只迭代飞地界面/功能。由 idfc build -qc BOOT_TO_INNER 临时启用，不走 Kconfig、不触发 reconfigure，验证完再普通 build 一次即可恢复。"
     },
     {
       "Name": "SYNC_BOOT_NOW",
-      "Description": "【救砖】表世界开机在 RTC 初始化后立刻切到里世界并重启（不进音频/封面初始化），用于跳出播放器崩溃循环。由 idfc build -qc SYNC_BOOT_NOW 临时启用；刷回普通 build 即恢复。"
+      "Description": "【救砖】交互域开机在 RTC 初始化后立刻切到飞地并重启（不进音频/封面初始化），用于跳出播放器崩溃循环。由 idfc build -qc SYNC_BOOT_NOW 临时启用；刷回普通 build 即恢复。"
     },
     {
       "Name": "INNER_USB_AUTOSTART",
-      "Description": "【调试】里世界开机后自动进入 USB 传歌模式（验证 USB MSC 栈用，没有触摸输入时也能跑）。由 idfc build -qc INNER_USB_AUTOSTART 临时启用。"
+      "Description": "【调试】飞地开机后自动进入 USB 传歌模式（验证 USB MSC 栈用，没有触摸输入时也能跑）。由 idfc build -qc INNER_USB_AUTOSTART 临时启用。"
     },
     {
       "Name": "FORCE_RESCAN",
-      "Description": "【调试】表世界开机强制重扫曲库（忽略卡上缓存，用来验证\"扫描 → 写 SD 缓存文件\"整条路径，不需要点设置菜单）。由 idfc build -qc FORCE_RESCAN 临时启用，验证完普通 build 一次即可恢复。"
+      "Description": "【调试】交互域开机强制重扫曲库（忽略卡上缓存，用来验证\"扫描 → 写 SD 缓存文件\"整条路径，不需要点设置菜单）。由 idfc build -qc FORCE_RESCAN 临时启用，验证完普通 build 一次即可恢复。"
     },
     {
       "Name": "MONKEY_TEST",

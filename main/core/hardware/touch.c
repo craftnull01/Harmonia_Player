@@ -30,10 +30,10 @@ static const char *TAG = "touch";
 static i2c_master_bus_handle_t s_i2c_bus = NULL;
 
 /* 只建立 I²C0 总线（幂等，不扫描、不碰触摸控制器）。
-   2026-11-24 表里世界二合一：app_main 要在**任何分支初始化之前**读一次
-   PCF85063A 的 RAM_byte(0x03)（世界请求位）来分派世界，而这条总线原本是
+   2026-11-24 交互域与飞地二合一：app_main 要在**任何分支初始化之前**读一次
+   PCF85063A 的 RAM_byte(0x03)（运行域请求位）来分派运行域，而这条总线原本是
    touch_init() 顺手建的，所以把"建总线"拆成独立一步提前执行。
-   约 1ms，对表世界的开机点亮时刻（约 0.7s）没有可感知影响。 */
+   约 1ms，对交互域的开机点亮时刻（约 0.7s）没有可感知影响。 */
 esp_err_t touch_i2c_bus_init(void)
 {
     if (s_i2c_bus != NULL) {
@@ -158,7 +158,7 @@ i2c_master_bus_handle_t touch_get_i2c_bus(void)
 
 esp_lcd_touch_handle_t touch_init(void)
 {
-    /* 总线通常已由 touch_i2c_bus_init() 提前建好（app_main 读 RTC 世界请求位
+    /* 总线通常已由 touch_i2c_bus_init() 提前建好（app_main 读 RTC 运行域请求位
        需要它）；幂等，已存在就直接复用。ESP_ERROR_CHECK 保持原来的"总线建
        不起来就 abort"语义。 */
     ESP_ERROR_CHECK(touch_i2c_bus_init());

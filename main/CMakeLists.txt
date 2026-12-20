@@ -1,43 +1,43 @@
 # ============================================================================
-# 源码集合：单固件双世界（表世界 / 里世界）
+# 源码集合：单固件双域（交互域 / 飞地）
 # ----------------------------------------------------------------------------
-# 2026-11-24 起本工程**只产出一份固件**：播放器（表世界）与 USB传歌/USB声卡
-# （里世界）编进同一个 app，运行时由 CONFIG 无关的 RTC 字节决定进哪个分支
+# 2026-11-24 起本工程**只产出一份固件**：播放器（交互域）与 USB传歌/USB声卡
+# （飞地）编进同一个 app，运行时由 CONFIG 无关的 RTC 字节决定进哪个分支
 # （见 ideas_and_exps/MERGED_FIRMWARE.md）。所以下面三个分组**全部参与编译**：
 #   · MAIN_SRCS_SHARED ：两个分支都要的（启动入口、屏幕/触摸/PMU/RTC/SD、
 #                        LVGL 移植层、字体、配置存储、电源基础设施）
-#   · MAIN_SRCS_PLAYER ：只有表世界分支会调用（播放引擎/蓝牙/列表/各 UI 页面）
-#   · MAIN_SRCS_SYNC   ：只有里世界分支会调用（里世界界面 + USB MSC/UAC）
+#   · MAIN_SRCS_PLAYER ：只有交互域分支会调用（播放引擎/蓝牙/列表/各 UI 页面）
+#   · MAIN_SRCS_SYNC   ：只有飞地分支会调用（飞地界面 + USB MSC/UAC）
 #
 # 分组只用于**可读性与依赖梳理**，不再裁剪编译集合；"分支互斥"由运行时判断
-# `fw_world_is_inner()` 保证（表世界绝不调 tinyusb_driver_install，
-# 里世界绝不调 audio_init/bt_service_init）。
+# `fw_world_is_inner()` 保证（交互域绝不调 tinyusb_driver_install，
+# 飞地绝不调 audio_init/bt_service_init）。
 #
-# ⚠ 分组别删：它记录了"哪些源码属于哪个世界"，改分支隔离逻辑时要照着看。
-# ⚠ 里世界漏了某个源文件时表现为链接期 undefined reference（不会静默变坏）。
+# ⚠ 分组别删：它记录了"哪些源码属于哪个运行域"，改分支隔离逻辑时要照着看。
+# ⚠ 飞地漏了某个源文件时表现为链接期 undefined reference（不会静默变坏）。
 # ⚠ 二合一会让镜像变大（约 3.2MB，factory 4MB 仍放得下）；`--gc-sections` 丢不掉
 #   分支专属的代码，因为两个分支都还可达。
 # ============================================================================
 
-# ---- 两个世界都要的：启动入口、屏幕/触摸/PMU/RTC/SD 驱动、LVGL 移植层、
-#      字体、配置存储、世界切换与启动判定，
-#      以及**电源基础设施**（里世界也要"空闲自动息屏 + 超时关机"：
+# ---- 两个运行域都要的：启动入口、屏幕/触摸/PMU/RTC/SD 驱动、LVGL 移植层、
+#      字体、配置存储、运行域切换与启动判定，
+#      以及**电源基础设施**（飞地也要"空闲自动息屏 + 超时关机"：
 #      deep_worker 大栈执行器、power_service 电源服务、fake_shutdown 关机链、
 #      button_service 按键服务 —— 这几个模块内部用 `fw_world_is_inner()`
 #      在运行时跳过播放器专属步骤：保存播放位置/停解码/关 DAC） ----
 set(MAIN_SRCS_SHARED
     "main.c"
-    "core/system/fw_switch.c"      # RTC 启动位域切换（表世界 ↔ 里世界，不碰 flash）
+    "core/system/fw_switch.c"      # RTC 启动位域切换（交互域 ↔ 飞地，不碰 flash）
     "core/hardware/display.c"
     "core/hardware/touch.c"
     "core/hardware/axp2101.c"
     "core/hardware/rtc.c"
     "core/hardware/battery.c"
     "core/hardware/sd_card.c"
-    "core/hardware/button_service.c"   # 上/下键事件（里世界只用"任意键亮屏/长按关机"）
+    "core/hardware/button_service.c"   # 上/下键事件（飞地只用"任意键亮屏/长按关机"）
     "core/hardware/imu.c"              # QMI8658 加速度计（时钟表盘晃动波形）
     # 蓝牙协议栈底座：控制器/Bluedroid/GAP/配对 + AVRCP 绝对音量映射，
-    # 只服务表世界的 bt_service（A2DP Source）。
+    # 只服务交互域的 bt_service（A2DP Source）。
     "core/hardware/bt/bt_stack.c"
     "core/storage/config_store.c"
     "core/utils/deep_worker.c"         # 息屏/亮屏/关机的内部 RAM 大栈执行器
@@ -64,13 +64,13 @@ set(MAIN_SRCS_SHARED
     "core/fonts/font_oswald_bold_18.c"   # 时钟表盘：同步率百分比
     "core/fonts/font_oswald_bold_13.c"   # 时钟表盘：顶部电量/电压
     "ui/toast.c"
-    "ui/confirm_dialog.c"          # 通用确认弹窗 + 全屏加载层（两个世界共用）
-    "ui/status_bar.c"              # 顶部状态栏（播放器 与 更多功能页共用）
-    "ui/grid_common.c"             # 3×3 九宫格构件（播放设置页 与 更多功能页共用）
+    "ui/confirm_dialog.c"          # 通用确认弹窗 + 全屏加载层（两个运行域共用）
+    "ui/status_bar.c"              # 顶部状态栏（播放器 与 安全飞地页共用）
+    "ui/grid_common.c"             # 3×3 九宫格构件（播放设置页 与 安全飞地页共用）
     # 日期/时间滚轮弹窗（设置菜单与开机流程使用）
     "ui/time_date_popup.c")
 
-# ---- 只有表世界的播放分支会调用：播放引擎、蓝牙音频、列表/UI、
+# ---- 只有交互域的播放分支会调用：播放引擎、蓝牙音频、列表/UI、
 #      播放器专属电源策略与资源（诊断用内存快照 / 封面也在这里） ----
 set(MAIN_SRCS_PLAYER
     "core/hardware/boot_reason.c"
@@ -143,7 +143,7 @@ if(CONFIG_AUDIO_ENABLE_AAC)
         "core/audio_decoders/adts_parser.c")
 endif()
 
-# 歌词解析（内置标签 + .lrc）：默认编进表世界分支。CONFIG_LYRICS 关闭时整个模块
+# 歌词解析（内置标签 + .lrc）：默认编进交互域分支。CONFIG_LYRICS 关闭时整个模块
 # 不编译，player_controller.c 的调用点由同一宏挡住；按播放进度实时串口打印另由
 # CONFIG_LYRICS_SERIAL_LIVE 控制（release overlay 关闭，避免占用控制器时间）。
 if(CONFIG_LYRICS)
@@ -153,10 +153,10 @@ if(CONFIG_LYRICS)
     )
 endif()
 
-# ---- 只有里世界分支会调用：主界面 + USB传歌（usb_msc）+ USB声卡（uac）
+# ---- 只有飞地分支会调用：主界面 + USB传歌（usb_msc）+ USB声卡（uac）
 #      + 它的最小启动流程 ----
 set(MAIN_SRCS_SYNC
-    "core/system/inner_world_app.c"   # 里世界启动流程（最小初始化 → 主界面）
+    "core/system/inner_world_app.c"   # 飞地启动流程（最小初始化 → 主界面）
     "core/system/usb_device.c"        # USB 设备栈管理器（MSC / UAC 共用，只安装一次）
     "core/system/usb_msc.c"           # USB 传歌：SD 卡 → USB MSC（TinyUSB）
     "core/system/usb_uac.c"           # USB 声卡：UAC2 48k/24bit 立体声 → DAC
@@ -171,7 +171,7 @@ set(MAIN_SRCS ${MAIN_SRCS_SHARED} ${MAIN_SRCS_PLAYER} ${MAIN_SRCS_SYNC})
 # 性能监视（内存 + 双核 CPU 使用率，串口每 2s 输出）仅当 CONFIG_PERFORMANCE_MONITOR
 # 开启时编译；关闭可减小固件并省掉监视任务的内存开销（依赖
 # CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS，见 sdkconfig.defaults）。
-# ⚠ 两个世界共用同一份（里世界分支也调 startPerformanceMonitor）：
+# ⚠ 两个运行域共用同一份（飞地分支也调 startPerformanceMonitor）：
 #   只由 debug / release 变体决定开关。
 if(CONFIG_PERFORMANCE_MONITOR)
     list(APPEND MAIN_SRCS "core/utils/performance_monitor.c")
@@ -180,7 +180,7 @@ endif()
 # 内存快照诊断（CONFIG_MEM_TRACE，release 关闭）：启动各阶段与封面加载打印
 # 内部 RAM / DMA / PSRAM 占用，用于定位内存消耗者（见 IRAM_DMA_AUDIT.md）。
 # 关闭时不编译本文件，且 mem_trace.h 会把所有调用点退化为空语句。
-# ⚠ 只有表世界分支调用它（里世界的启动流程没插桩），但文件本身与分支无关。
+# ⚠ 只有交互域分支调用它（飞地的启动流程没插桩），但文件本身与分支无关。
 if(CONFIG_MEM_TRACE)
     list(APPEND MAIN_SRCS "core/utils/mem_trace.c")
 endif()

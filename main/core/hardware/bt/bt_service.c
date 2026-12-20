@@ -42,7 +42,7 @@ static const char *TAG = "bt_service";
  * 主机不主动回连，但保持 page scan，已配对耳机可自己开机回连"。 */
 #define BT_DEBUG_AUTOSTART_TEST 0
 
-/* 广播名由 bt_stack 统一管理（表世界 Source）。这里保留宏只为兼容旧日志
+/* 广播名由 bt_stack 统一管理（交互域 Source）。这里保留宏只为兼容旧日志
    引用；实际设置见 bt_stack_set_device_name。 */
 #define BT_LOCAL_DEVICE_NAME  BT_STACK_DEVICE_NAME
 
@@ -195,7 +195,7 @@ static void bt_post(bt_cmd_type_t type, int idx, const uint8_t *bda,
 /* 工具                                                                 */
 /* ------------------------------------------------------------------ */
 
-/* 音量档位 ↔ AVRCP 绝对音量（0~127）：映射实现已收敛到 bt_stack（里世界
+/* 音量档位 ↔ AVRCP 绝对音量（0~127）：映射实现已收敛到 bt_stack（飞地
  * 蓝牙接收也要用同一套满范围映射）。这里的包装只保留调用点可读性。 */
 static uint8_t level_to_absvol(uint8_t level)
 {
@@ -472,7 +472,7 @@ static void scan_add(const uint8_t *bda, const char *name, int rssi)
 /* GAP 事件（由 bt_stack 的公共 GAP 回调**转发**过来）：只处理 Source 策略
  * 关心的事件——扫描结果、扫描状态、配对完成、RSSI。
  * 配对确认（SSP）/ legacy PIN / ACL 断开日志等公共事件已在 bt_stack 里统一
- * 处理，这里不再重复（里世界 Sink 也复用同一套公共处理）。 */
+ * 处理，这里不再重复（飞地 Sink 也复用同一套公共处理）。 */
 static void bt_service_gap_event(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param)
 {
     switch (event) {

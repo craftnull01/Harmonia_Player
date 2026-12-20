@@ -62,7 +62,7 @@ set(COMPONENTS
     tremor                         # OGG Vorbis 定点解码（audio_codec_registry.c），依赖 libogg 自动带入
     libhelix-aac                   # AAC-LC 定点解码（RPSL/RCSL 双许可，非 Apache-2.0；CONFIG_AUDIO_ENABLE_AAC 关闭时组件注册为空）
     # A2DP external codec 的编解码器（2026-11，托管组件 espressif/esp_audio_codec）：
-    #   · Source（表世界推歌给耳机）用 esp_sbc_enc_* / esp_aac_enc_* 自己编码
+    #   · Source（交互域推歌给耳机）用 esp_sbc_enc_* / esp_aac_enc_* 自己编码
     # ⚠ 托管组件解包在 managed_components/（gitignore），但必须列进白名单，
     #   否则 main 里 #include "esp_audio_dec.h" / "esp_sbc_enc.h" 找不到头文件。
     esp_audio_codec
@@ -93,14 +93,14 @@ set(COMPONENTS
     app_update                     # esp_ota_ops.h（esp_ota_get_running_partition）
     esp_app_format                 # esp_app_desc.h（配置模块用 app_elf_sha256 判断刷机后首次启动）
 
-    # ---- 里世界的 USB 传歌（2026-11 新增） ----
+    # ---- 飞地的 USB 传歌（2026-11 新增） ----
     # USB Mass Storage：把 SD 卡原始块设备通过 TinyUSB MSC 暴露给电脑当 U 盘。
     # 托管组件 espressif/esp_tinyusb（见 main/idf_component.yml），提供
     # tinyusb.h / tinyusb_msc.h / tinyusb_default_config.h。
-    # ⚠ 二合一后表世界分支从不调 tinyusb_driver_install()，但静态量（主要是
-    #   MSC 端点缓冲 16KB 内部 DMA）**表世界也要付**；吃紧时降
+    # ⚠ 二合一后交互域分支从不调 tinyusb_driver_install()，但静态量（主要是
+    #   MSC 端点缓冲 16KB 内部 DMA）**交互域也要付**；吃紧时降
     #   CONFIG_TINYUSB_MSC_BUFSIZE（见 MERGED_FIRMWARE.md §5.2）。
-    esp_tinyusb                    # USB MSC（里世界的 USB 传歌）
+    esp_tinyusb                    # USB MSC（飞地的 USB 传歌）
 
     # ---- 崩溃转储（2026-11 诊断用） ----
     # panic 时把 ELF coredump 写进 coredump 分区（partitions.csv 的原 ota_0 位置），
@@ -134,7 +134,7 @@ project(Harmonia_Player)
 # 而 IDF 默认 -Werror 把它当错误。这不是本项目的代码，也不影响运行
 # （BT 名字本来就允许不以 '\0' 结尾，Bluedroid 内部按长度处理）。
 # 只对 bt 组件关掉这一条警告，不动全局的 CONFIG_COMPILER_DISABLE_DEFAULT_ERRORS。
-# ⚠ 必须判断 CONFIG_BT_ENABLED：里世界固件（矩阵 role=inner）把它关掉后，bt 组件会
+# ⚠ 必须判断 CONFIG_BT_ENABLED：飞地固件（矩阵 role=inner）把它关掉后，bt 组件会
 #   注册成 **INTERFACE 库**（没有任何源文件），而 INTERFACE 目标只允许设置
 #   INTERFACE 属性——直接 target_compile_options(... PRIVATE ...) 会在配置阶段报
 #   "target_compile_options may only set INTERFACE properties on INTERFACE targets"。

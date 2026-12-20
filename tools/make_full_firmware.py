@@ -6,7 +6,7 @@
 
     0x002000  bootloader.bin            （S31 的 bootloader 偏移是 0x2000，取自 flasher_args.json）
     0x008000  partition-table.bin
-    0x010000  <项目名>.bin              （**唯一一份固件**：表世界 + 里世界分支，不含字体）
+    0x010000  <项目名>.bin              （**唯一一份固件**：交互域 + 飞地分支，不含字体）
     0x410000  spiffs/cdrom.bin          （**电脑版工具**镜像：NPCD + crc32 + 长度 + exe；
                                          由 tools/pack_cdrom.py 从本地编译的 exe 生成，不入库；
                                          存在就合并，`--no-cdrom` 可跳过）
@@ -16,10 +16,10 @@
 bootloader 决定（直接启动 `factory`），所以这里也不再合并 `ota_data_initial.bin`
 （构建目录的 flasher_args.json 里不会再有它）。
 
-⚠ 2026-11-24 **表里世界二合一**（见 ideas_and_exps/MERGED_FIRMWARE.md）：不再有
-单独的里世界固件，`ota_0` 分区（0xC00000）**已不使用**——世界选择改由 App 读
+⚠ 2026-11-24 **交互域与飞地二合一**（见 ideas_and_exps/MERGED_FIRMWARE.md）：不再有
+单独的飞地固件，`ota_0` 分区（0xC00000）**已不使用**——运行域选择改由 App 读
 PCF85063A 的 RTC 字节完成。本脚本因此不再合并任何东西到 `ota_0`，它保持 0xFF
-（等于把以前遗留的里世界固件擦掉）。
+（等于把以前遗留的飞地固件擦掉）。
 
 因为 nvs(0x9000)、phy_init(0xF000) 都在镜像范围内且为 0xFF，把它烧到 0x0
 就等于"整片擦除后重刷"：**用户配置（nvs）会被清掉**。
@@ -136,7 +136,7 @@ def collect_segments(build_dir: Path, flasher: dict, partitions: dict,
             raise ValueError(f"字体镜像 {len(data)} B 超过 font 分区 {partitions['font']['size']} B")
         segments.append((partitions["font"]["offset"], str(font_path), data))
 
-    # 里世界固件已于 2026-11-24 合并进同一个 app（表世界 + 里世界分支），
+    # 飞地固件已于 2026-11-24 合并进同一个 app（交互域 + 飞地分支），
     # ota_0 分区不再使用，这里不再有第三段 app 镜像。
 
     segments.sort(key=lambda x: x[0])
@@ -184,8 +184,8 @@ def verify_image(buf: bytearray, segments: list[tuple[int, str, bytes]], partiti
             checks.append((f"cdrom 空置（0xFF）@0x{cdrom_off:X}",
                            all(b == 0xFF for b in buf[cdrom_off:cdrom_off + cdrom_size])))
 
-    # 旧的 ota_0（原里世界固件槽）已不使用：镜像里必须保持 0xFF，
-    # 这样整片重刷会顺手把以前遗留的里世界固件擦掉。
+    # 旧的 ota_0（原飞地固件槽）已不使用：镜像里必须保持 0xFF，
+    # 这样整片重刷会顺手把以前遗留的飞地固件擦掉。
     if "ota_0" in partitions:
         sync_off = partitions["ota_0"]["offset"]
         sync_size = partitions["ota_0"]["size"]

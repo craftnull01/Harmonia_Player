@@ -49,9 +49,9 @@ static const char *TAG = "audio";
 static i2s_chan_handle_t tx_chan = NULL;
 static bool i2s_enabled = false;   /* I2S 通道是否已 enable（避免重复 disable 警告） */
 
-/* audio_init() 成功标志（2026-11）：里世界（蓝牙接收 / USB 声卡）是
+/* audio_init() 成功标志（2026-11）：飞地（蓝牙接收 / USB 声卡）是
  * "进入模式时才初始化音频"，需要先判断是否已经初始化过，避免重复
- * i2s_new_channel/cs43131_init。表世界路径不受影响（只调一次）。 */
+ * i2s_new_channel/cs43131_init。交互域路径不受影响（只调一次）。 */
 static bool s_audio_inited = false;
 
 /* audio_shutdown() 之后为 true：DAC 已掉电，音量/静音/写 I2S 都不应再发生 */
@@ -131,7 +131,7 @@ static esp_err_t i2s_audio_init(void)
     /* ⚠ 一个 DMA 缓冲发完后自动清零（= 没人写数据时 I2S 送静音，而不是
        把上一轮的数据再发一遍）。IDF 默认 false，后果是"供给一停就卡在最后
        一小片音频上无限循环"：
-         · 里世界 USB 声卡（UAC）：电脑拔线/暂停 → 主机不再发包 → uac 播放
+         · 飞地 USB 声卡（UAC）：电脑拔线/暂停 → 主机不再发包 → uac 播放
            任务不再写 I2S → DMA 反复重发最后 93ms → 耳机里一直重复最后一小片
            （用户 2026-11 反馈的现象，见 FUTURE_PLAN 第 59 点）；
          · 蓝牙接收（A2DP Sink）断链/暂停同样是这个表现。

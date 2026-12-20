@@ -43,7 +43,7 @@ static const char *const GUIDE_OPERATION =
 
 static const char *const GUIDE_FEATURE =
     "支持音乐播放、蓝牙发射。\n"
-    "U盘模式和USB声卡模式在第四页选择「更多功能」中。";
+    "U盘模式和USB声卡模式在第四页选择「进入飞地」中。";
 
 /* ------------------------------------------------------------------ */
 /* 状态                                                                */

@@ -417,7 +417,7 @@ static const oss_item_t OSS_ITEMS[] = {
       "Copyright (C) 2020 Amazon.com, Inc. or its affiliates", LIC_MIT },
 
     /* ---- 乐鑫组件（托管依赖 + 本地 fork/驱动） ---- */
-    { "esp_audio_codec", "A2DP SBC/AAC 编解码（表世界蓝牙发送）",
+    { "esp_audio_codec", "A2DP SBC/AAC 编解码（交互域蓝牙发送）",
       "Espressif Modified MIT",
       "Copyright (c) 2025 Espressif Systems (Shanghai) CO., LTD",
       LIC_ESPRESSIF_MODIFIED_MIT },
@@ -431,9 +431,9 @@ static const oss_item_t OSS_ITEMS[] = {
       "Copyright 2023 Espressif Systems (Shanghai) CO LTD", LIC_APACHE2 },
     { "esp_lcd_touch_cst820 / cst816 / chsc6417", "触摸驱动（本地组件）", "Apache-2.0",
       "Copyright 2015-2023 Espressif Systems (Shanghai) CO LTD", LIC_APACHE2 },
-    { "esp_tinyusb", "USB 设备框架（仅里世界固件）", "Apache-2.0",
+    { "esp_tinyusb", "USB 设备框架（仅飞地固件）", "Apache-2.0",
       "Copyright 2020-2024 Espressif Systems (Shanghai) CO LTD", LIC_APACHE2 },
-    { "TinyUSB", "USB 设备栈（仅里世界固件）", "MIT",
+    { "TinyUSB", "USB 设备栈（仅飞地固件）", "MIT",
       "Copyright (c) 2012-2026, hathach (tinyusb.org); includes UAC2 descriptor "
       "templates by HiFiPhile (MIT)", LIC_MIT },
 

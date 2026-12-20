@@ -86,7 +86,7 @@ static esp_lcd_touch_handle_t s_touch_handle = NULL;
    "坏曲"）。/16 每块 460×28×2B≈25KB、双缓冲≈51KB，比 /10 省约 33KB DMA；
    代价是帧率略降（/20 约 20fps、/10 约 30fps，/16 约 25fps 量级）。
    【2026-11-15】WiFi对时从播放器里摘出去（当时是双固件方案：网络栈搬进 ota_0；
-   2026-11-24 已改为单固件双世界，网络栈仍在另一个**分支**里，静态量靠 ext BSS
+   2026-11-24 已改为单固件双域，网络栈仍在另一个**分支**里，静态量靠 ext BSS
    搬进 PSRAM，见 ideas_and_exps/MERGED_FIRMWARE.md）
    + LVGL/main 任务栈回收后改回 /10，目标是把帧率恢复到加蓝牙前的水平；
    同时把分配改成**逐级回退**（/10 → /12 → /16），万一连续块不够也不会 assert
@@ -96,7 +96,7 @@ static esp_lcd_touch_handle_t s_touch_handle = NULL;
    UAC OUT 软件 FIFO 8,192 B（`patches/esp_tinyusb_audio_psram/` 给
    audio_device.c 的 `OUT_SW_BUF_MEM_ATTR` 加了 `.ext_ram.bss` 段）与
    usb_uac.c 的转换缓冲 7,698 B（`EXT_RAM_BSS_ATTR`），共腾出约 15.9 KB，
-   于是把绘制缓冲改回 /10 拿回帧率。实测（表世界、BT 开、放歌，见
+   于是把绘制缓冲改回 /10 拿回帧率。实测（交互域、BT 开、放歌，见
    IRAM_DMA_AUDIT.md §9）：/10 + 搬走两块静态后 sram/dma 与 /12 时相当，
    BT 播放正常（编码器 under 0 / fail 0）。 */
 #define EXAMPLE_LVGL_BUF_HEIGHT        (EXAMPLE_LCD_V_RES / 10)

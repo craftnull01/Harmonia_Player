@@ -1125,7 +1125,7 @@ void player_controller_save_last_position(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* 切固件（重启进里世界）前的音频停机                                    */
+/* 切固件（重启进飞地）前的音频停机                                    */
 /* ------------------------------------------------------------------ */
 
 void player_controller_shutdown_audio_for_switch(void)
@@ -1144,7 +1144,7 @@ void player_controller_shutdown_audio_for_switch(void)
     /* ② CS43131 pop-free 掉电（软斜坡静音 → 关耳放 → 关 ASP → 关晶振 →
           RESET# 拉低）→ 停 I2S。⚠ 顺序不能反：先停时钟会让软斜坡失效。
           ⚠ 不做这一步时，重启瞬间 I2S 停了但 DAC 仍在工作，会一直输出
-            最后一小块解码内容（"切里世界后余音不断"），而里世界并不初始化
+            最后一小块解码内容（"切飞地后余音不断"），而飞地并不初始化
             音频，于是这块余音会一直挂着。 */
     audio_shutdown();
     ESP_LOGI(TAG, "audio shutdown for firmware switch done");

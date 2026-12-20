@@ -16,15 +16,15 @@ dependencies:
     version: 9.4.0
     public: true
 
-  # 里世界固件的 USB 传歌（USB Mass Storage，把 SD 卡暴露成 U 盘）。
+  # 飞地固件的 USB 传歌（USB Mass Storage，把 SD 卡暴露成 U 盘）。
   # 2.x 才有 tinyusb_msc 组件（tinyusb_msc.h）与 tinyusb_default_config.h，
   # 且只有 2.x 的 TinyUSB 移植支持 ESP32-S31 的 USB OTG HS（UTMI PHY）。
-  # ⚠ 只有里世界分支（表里世界二合一后的运行时分支）引用它。
+  # ⚠ 只有飞地分支（交互域与飞地二合一后的运行时分支）引用它。
   espressif/esp_tinyusb:
     version: ^2.0.1~1
 
   # 音频编解码库（2026-11 起 A2DP 改用 external codec，应用层编解码）：
-  #   · A2DP Source（表世界推歌给耳机）：PCM → esp_sbc_enc_process() / AAC 编码
+  #   · A2DP Source（交互域推歌给耳机）：PCM → esp_sbc_enc_process() / AAC 编码
   # 只用到 SBC，Kconfig 里把其它编解码器全关掉（见 sdkconfig.defaults）。
   # ⚠ 版本**精确钉死**：包头（esp_audio_dec.h / esp_sbc_dec.h / esp_sbc_enc.h）
   #   与预编译库必须同源；升级时先读 CHANGELOG 再改这里。

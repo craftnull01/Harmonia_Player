@@ -79,7 +79,7 @@ BaseType_t task_create_psram_stack(TaskFunction_t task_func,
  *   `xTaskGetStaticBuffers()` 对动态任务返回 pdFALSE，直接命中
  *   `assert failed: prvTaskDeleteWithCaps (xResult == pdTRUE)` 并 panic。
  *   动态任务照旧用 `vTaskDelete(NULL)` / `vTaskDelete(h)`（2026-11-24
- *   里世界「USB声卡」进不去就是踩了这条，见 INNER_WORLD_DAC.md §7）。
+ *   飞地「USB声卡」进不去就是踩了这条，见 INNER_WORLD_DAC.md §7）。
  *
  * IDF 的 `xTaskCreatePinnedToCoreWithCaps()` 不是普通动态创建 —— 它
  * `pvPortMalloc(sizeof(StaticTask_t))` 拿 TCB（内部 RAM）+ `heap_caps_malloc()`
@@ -91,7 +91,7 @@ BaseType_t task_create_psram_stack(TaskFunction_t task_func,
  *
  * 直接 `vTaskDelete()` 的实测后果（2026-11-24 定位）：
  *   · **PSRAM 栈整块泄漏**：`mp3_play`（80KB 栈）每切一首歌漏 80KB ——
- *     表世界连续播歌时 PSRAM 线性下降（约 36 首就吃掉 2.9MB）；
+ *     交互域连续播歌时 PSRAM 线性下降（约 36 首就吃掉 2.9MB）；
  *   · **TCB 泄漏**（内部 RAM，每任务 `sizeof(StaticTask_t)` ≈ 112B）——
  *     表现为 `MEM:` 的 `sram=` 每首歌掉 100 多字节；
  *   · 其余一次性任务（`boot_scan` 32KB / `touch_init` 4KB / `rescan` /

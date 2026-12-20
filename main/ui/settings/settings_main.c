@@ -24,7 +24,7 @@
  *   settings_page_about.c     关于 + 开发者选项
  *   settings_page_license.c   第三方组件弹窗（关于页入口）
  *   settings_page_rescan.c    重新扫描 + 确认页
- *   settings_inner_confirm.c  「更多功能」确认弹窗 + 「正在前往更多功能」加载帧
+ *   settings_inner_confirm.c  「进入飞地」确认弹窗 + 「正在进入安全飞地」加载帧
  */
 
 #include "ui/settings/settings_menu.h"

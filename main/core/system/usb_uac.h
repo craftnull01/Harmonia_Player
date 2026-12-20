@@ -12,17 +12,17 @@ extern "C" {
 
 /**
  * @file usb_uac.h
- * @brief USB 声卡（UAC2）——里世界「USB声卡」模式
+ * @brief USB 声卡（UAC2）——飞地「USB声卡」模式
  *
  * 播放器作为 USB Audio Class 2.0 的扬声器（Sink）：
  *   - 电脑把本机识别成一个 48 kHz / 24 bit / 立体声 播放设备；
  *   - 主机音量（Feature Unit 的 volume/mute）直接映射到 DAC 音量档；
- *   - PCM 经 `audio_pcm_write()` 输出，所以里世界的 DAC EQ（与蓝牙接收
+ *   - PCM 经 `audio_pcm_write()` 输出，所以飞地的 DAC EQ（与蓝牙接收
  *     共用一套）照常生效。
  *
  * 与「USB 传歌」（MSC）的关系：两者共用同一个 TinyUSB 设备栈，**同一时刻
  * 只能进入一个**（TinyUSB 只能安装一次），由 core/system/usb_device.c 统一
- * 管理；两个模式都是"进入后只能重启回表世界"。
+ * 管理；两个模式都是"进入后只能重启回交互域"。
  *
  * ⚠ 进入本模式必须连接电脑（USB 供电 → AXP2101 判定为充电中，不会触发
  *   "未充电 10 分钟自动关机"），因此**不需要**额外唤醒锁。
@@ -59,7 +59,7 @@ bool usb_uac_is_active(void);
  *
  * ⚠ 必须在 `audio_shutdown()` 之前调用：直接在播放任务还在写 I2S 时关
  *   DAC，会打断 pop-free 掉电序列（软斜坡静音需要时钟），耳机里会有一声
- *   "咔哒"。同理适用于里世界「回到播放器」的整个收尾流程。
+ *   "咔哒"。同理适用于飞地「返回交互域」的整个收尾流程。
  * ⚠ 幂等；未启动时为空操作。
  */
 void usb_uac_stop(void);
@@ -73,7 +73,7 @@ bool usb_uac_is_streaming(void);
 /** @brief 当前 DAC 音量档（0~30，UI 显示用） */
 
 /**
- * @brief 周期维护（由里世界 UI 的 500ms 定时器调用）
+ * @brief 周期维护（由飞地 UI 的 500ms 定时器调用）
  *
  * 主机音量请求发生在 TinyUSB 任务里，不能在那里写 NVS（一次 commit 会关
  * 5~20ms 外部缓存、可能丢 USB 包）。这里负责把"待落盘"的 UAC 音量写回

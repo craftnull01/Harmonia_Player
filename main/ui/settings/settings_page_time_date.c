@@ -5,9 +5,8 @@
  * 四项：设置日期 / 时间设置 / 时区设置 / 时间格式，右侧显示当前值。
  * 日期/时间/时区点击后弹出滚轮弹窗（ui/time_date_popup.c）。
  *
- * ⚠ 「WiFi对时」行已删除（2026-11 用户要求）：它需要切到「里世界」分支完成
- * （连 AP + SNTP 写 RTC），入口统一收进第 4 页「播放设置」九宫格的
- * 「更多功能」（见 ui/settings_page.c 与 settings_inner_confirm.c）。
+ * ⚠ 「WiFi对时」功能已移除（2026-12 用户要求）：本页仅保留日期 / 时间 /
+ * 时区 / 时间格式四项。
  *
  * ⚠ 本文件是 unity build 片段：不要加进 main/CMakeLists.txt。
  */
@@ -101,7 +100,7 @@ static void time_date_fmt_row_cb(lv_event_t *e)
      设置日期 / 时间设置 / 时区设置 / 时间格式 四项，右侧显示当前值。
      RTC 里存的是本地墙钟时间，时区只影响网络对时的 UTC 换算；
      改时区时由弹窗把 RTC 平移，保持绝对时刻不变。
-     ⚠ WiFi对时入口已移到播放设置页「更多功能」（见文件头注释）。 */
+     ⚠ WiFi对时功能已移除（见文件头注释）。 */
 static lv_obj_t *time_date_page_build(void)
 {
     if (s_time_page != NULL) {

@@ -65,7 +65,7 @@ void app_ui_create(void)
     boot_trace_mark("ui-main");
 
     ESP_LOGI(TAG, "Create status bar");
-    /* 状态栏实现见 ui/status_bar.c（更多功能页共用同一份） */
+    /* 状态栏实现见 ui/status_bar.c（安全飞地页共用同一份） */
     lv_obj_t *status_bar = ui_status_bar_create(lv_scr_act(), PAGE_NAMES[0]);
     boot_trace_mark("ui-status");
     /* 状态栏创建晚于主界面：开机可能已切到非第 0 页（如默认停在正在播放页），

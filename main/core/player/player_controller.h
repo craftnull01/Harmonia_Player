@@ -139,7 +139,7 @@ void player_controller_play_song(uint32_t global_idx);
 void player_controller_save_last_position(void);
 
 /**
- * @brief 切世界（重启进里世界）前的音频停机
+ * @brief 切运行域（重启进飞地）前的音频停机
  *
  * 停解码并等播放任务退出 → `audio_shutdown()`（CS43131 pop-free 掉电 + 停 I2S）。
  * **必须在 `fw_switch_to_inner()` 之前调用**；若切换失败（RTC 写不进去），
@@ -147,7 +147,7 @@ void player_controller_save_last_position(void);
  * 一直没声音。
  *
  * 背景：只重启而不关 DAC 时，I2S 停止后 CS43131 仍会输出最后一块解码内容；
- * 里世界分支不初始化音频，于是切进里世界后余音会一直挂着（2026-11 用户实测）。
+ * 飞地分支不初始化音频，于是切进飞地后余音会一直挂着（2026-11 用户实测）。
  */
 void player_controller_shutdown_audio_for_switch(void);
 
