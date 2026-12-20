@@ -61,16 +61,20 @@ ESP-IDF 6.1 · ESP32‑S31 · 460×460 AMOLED · CS43131 · 版本 `2.0.4.8`
 
 ## 硬件要求
 
-| 部件 | 规格 |
-|---|---|
-| 主控 | ESP32‑S31（RISC‑V，双核 320MHz + LP core） |
-| Flash / PSRAM | 16MB Flash / 16MB Octal PSRAM（200MHz） |
-| 屏幕 | CO5300 AMOLED，460×460，QSPI |
-| 触摸 | CST820（I²C0） |
-| 音频 DAC | CS43131（I²C1 + I²S1，24.576MHz 板载晶振） |
-| 电源 / 时钟 | AXP2101（电源管理、电源键）、PCF85063A（RTC） |
-| 加速度计 | QMI8658（时钟波形与姿态输入） |
-| 存储 | TF 卡，SDMMC 4-bit，FAT32 / exFAT |
+| 项目 | 参数 |
+| :--- | :--- |
+| 主控 | ESP32-S31（支持经典蓝牙音频、PPA 硬件图形加速） |
+| 显示屏 | 460 × 460 AMOLED，CO5300 驱动，QSPI 接口 |
+| 触摸 | CST820 电容触摸 |
+| 音频 | Cirrus Logic CS43131 DAC + 耳放，硬件音量控制，24.576 MHz 晶振；本板最高 96 kHz |
+| 存储 | TF 卡（4-bit SDMMC） |
+| 麦克风 | PDM 麦克风 |
+| 惯性传感器 | QMI8658 六轴 IMU（加速度计 + 陀螺仪） |
+| 电源管理 | AXP2101 |
+| RTC 时钟 | PCF85063 |
+| USB | 正反插：默认方向为 USB 串口（日志、烧录），翻面后为 USB 声卡（UAC）/ USB 存储（MSC） |
+| 按键 | 上方电源键（AXP2101）、下方按键（GPIO） |
+| 外壳 | CNC 阳极氧化铝 |
 
 引脚映射、电气参数和原厂资料整理见 [`ideas_and_exps/reference_docs/hardware_v1.md`](ideas_and_exps/reference_docs/hardware_v1.md)。
 
