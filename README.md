@@ -76,7 +76,7 @@ ESP-IDF 6.1 · ESP32‑S31 · 460×460 AMOLED · CS43131 · 版本 `2.0.4.8`
 | 按键 | 上方电源键（AXP2101）、下方按键（GPIO） |
 | 外壳 | CNC 阳极氧化铝 |
 
-引脚映射、电气参数和原厂资料整理见 [`ideas_and_exps/reference_docs/hardware_v1.md`](ideas_and_exps/reference_docs/hardware_v1.md)。
+引脚映射、电气参数与硬件连接见 [`doc/FakePod_S31_Schematic_V1.0.pdf`](doc/FakePod_S31_Schematic_V1.0.pdf)。
 
 ---
 
@@ -176,7 +176,7 @@ python tools/make_full_firmware.py -t release --no-cdrom
 - 当前 `cdrom` 分区功能未使用，仓库不包含 `spiffs/cdrom.bin`，因此打包时加 `--no-cdrom`。
 - 打包前必须已存在 `spiffs/system.npf`；`spiffs/system.npf` 是生成产物，已被 `.gitignore` 忽略。
 
-更多分区布局和打包说明见 [`ideas_and_exps/FULL_FIRMWARE.md`](ideas_and_exps/FULL_FIRMWARE.md)。
+分区偏移由 `partitions.csv` 定义，打包逻辑在 `tools/make_full_firmware.py` 中。
 
 ---
 
@@ -219,7 +219,7 @@ esptool --chip esp32s31 -p COMx write-flash 0x600000 spiffs/system.npf
 ├── spiffs/                  # 字体替换规则；system.npf 为本地生成产物，不入库
 ├── tools/                   # 字体打包、全量固件打包、安装器等 PC 工具
 ├── related_project/         # Windows 端工具：MP3InfoScanner2、NightPlayerInstaller
-├── ideas_and_exps/          # 设计文档、实测记录、踩坑调查
+├── doc/                     # 硬件原理图
 ├── 使用说明及注意事项.md      # 完整用户手册
 ├── sdkconfig.defaults*      # ESP-IDF 配置事实源
 ├── partitions.csv           # 分区表
@@ -234,17 +234,8 @@ esptool --chip esp32s31 -p COMx write-flash 0x600000 spiffs/system.npf
 | 文档 | 内容 |
 |---|---|
 | [`使用说明及注意事项.md`](使用说明及注意事项.md) | 完整用户手册：按键、界面、设置、蓝牙、USB、续航、注意事项、常见问题 |
-| [`ideas_and_exps/FULL_FIRMWARE.md`](ideas_and_exps/FULL_FIRMWARE.md) | 全量固件组成、分区偏移、打包流程 |
-| [`ideas_and_exps/FONT_PIPELINE_PYTHON.md`](ideas_and_exps/FONT_PIPELINE_PYTHON.md) | 纯 Python 字体打包链与 NPF1 格式 |
 | [`tools/font/README.md`](tools/font/README.md) | 字库生成、图标烘焙、替换规则工具 |
-| [`ideas_and_exps/BUILD_CONFIG.md`](ideas_and_exps/BUILD_CONFIG.md) | 构建配置与关键选项说明 |
-| [`ideas_and_exps/IDF6_MIGRATION.md`](ideas_and_exps/IDF6_MIGRATION.md) | ESP-IDF 6.1 迁移记录（含 exFAT 与 PSRAM 注意事项） |
-| [`ideas_and_exps/INNER_WORLD_DAC.md`](ideas_and_exps/INNER_WORLD_DAC.md) | USB 声卡 / USB 传歌（里世界 DAC 模式）设计 |
-| [`ideas_and_exps/BLUETOOTH_AUDIO.md`](ideas_and_exps/BLUETOOTH_AUDIO.md) | 蓝牙音频架构与实现记录 |
-| [`ideas_and_exps/MULTI_FORMAT_AUDIO.md`](ideas_and_exps/MULTI_FORMAT_AUDIO.md) | 多格式音频解码与封面 |
-| [`ideas_and_exps/QYOS_AUDIO_PORT.md`](ideas_and_exps/QYOS_AUDIO_PORT.md) | 输出档位与音效方案移植说明 |
-| [`ideas_and_exps/reference_docs/hardware_v1.md`](ideas_and_exps/reference_docs/hardware_v1.md) | 硬件引脚、外设与电气资料整理 |
-| [`ideas_and_exps/OPEN_SOURCE_LICENSES.md`](ideas_and_exps/OPEN_SOURCE_LICENSES.md) | 第三方组件许可清单 |
+| [`doc/FakePod_S31_Schematic_V1.0.pdf`](doc/FakePod_S31_Schematic_V1.0.pdf) | 硬件原理图 |
 
 ---
 
@@ -272,7 +263,7 @@ esptool --chip esp32s31 -p COMx write-flash 0x600000 spiffs/system.npf
 - 底层硬件驱动、通用能力、音频处理框架、蓝牙/USB 音频、字体打包脚本、电脑版安装器工具等按 **Unlicense（公共领域）** 发布。
 - 第三方组件（解码库、LVGL、ESP-IDF 等）保留各自许可。
 
-详见 [`LICENSING.md`](LICENSING.md)、[`LICENSE`](LICENSE)、[`LICENSES/Unlicense.txt`](LICENSES/Unlicense.txt)；逐文件声明见 [`REUSE.toml`](REUSE.toml)。
+许可正文见 [`LICENSE`](LICENSE)、[`LICENSES/Unlicense.txt`](LICENSES/Unlicense.txt)；逐文件声明见 [`REUSE.toml`](REUSE.toml)。
 
 ---
 
