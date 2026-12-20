@@ -1,0 +1,328 @@
+menu "FakePodNanoNightPlayer 应用配置"
+
+    # 注：触摸区域测试（白色圆点）与电池电压采样日志已从 Kconfig 移除，改为
+    # 运行时开关：设置菜单 → 关于 → 开发者选项（config_store / NVS 持久化，
+    # 开机检查决定是否启动相关任务，修改需重启生效），不再用 Kconfig 裁剪。
+
+    config PERFORMANCE_MONITOR
+        bool "双核 CPU/内存性能监视（串口每 2s 输出）"
+        default y
+        help
+            启用后启动 mem_monitor 后台任务，每 2 秒在串口打印：默认堆/内部
+            RAM 剩余及增量、双核 CPU 使用率、当前与空闲期 CPU 频率（用于
+            验证息屏降频生效，见 core/utils/power_service）。依赖
+            CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS（已在 sdkconfig.defaults 开启）。
+            关闭可减小固件并省掉监视任务占用的内存（约 5KB 任务栈）。
+
+    config MEM_TRACE
+        bool "内存快照诊断日志（各阶段打印内部 RAM/DMA/PSRAM 占用）"
+        default y
+        help
+            启用后在这些位置各打印一行内存快照（内部 RAM 的 free/最大连续块/
+            已分配块数、DMA 池 free/最大连续块、PSRAM free）：
+              · 启动各阶段（config_store/display/audio/pldata/sd/lvgl/boot_flow…）
+              · 开机 UI 创建前后（player_controller_init / app_ui_create）
+              · 封面加载各步骤（请求 / .npd 读取 / JPEG 解码 / 应用）
+            另外打印封面链路上大块分配的实际落点（PSRAM 还是内部 RAM）。
+            只读统计、不做任何分配，用于定位"谁吃了内部 RAM 与 DMA 池"
+            （2026-09 的调查结论见 ideas_and_exps/IRAM_DMA_AUDIT.md）。
+            ⚠ release 构建关闭（正式版不需要这些诊断日志）。
+            关闭时所有调用点编译为空语句，不产生任何代码与日志。
+
+    config AUDIO_ENABLE_AAC
+        bool "启用 AAC-LC 播放（.m4a / .aac）"
+        default y
+        help
+            打开后编译器加入 aac_decoder/mp4_demux/adts_parser 与 vendored
+            libhelix-aac 组件，播放器可播放 MP4 容器内的 AAC-LC 与 ADTS 裸流
+            （32/44.1/48kHz、单/双声道）；HE-AAC/SBR/PS 明确拒绝。
+            关闭时这三个源文件与 Helix 组件均不编译，.m4a/.aac 按"不支持格式"
+            处理，可用于新解码器出问题时一键回退到原有格式集合。
+            ⚠ 本组件为 RealNetworks RPSL/RCSL 双许可（非 Apache-2.0），详见
+            components/libhelix-aac/README.md 与 LICENSE.RPSL。
+
+    config LYRICS
+        bool "歌词解析（内置标签 + .lrc）"
+        default y
+        help
+            切歌时按以下顺序取歌词，读入 PSRAM 后原地解析成"时间 + 两行文本
+            偏移/长度"的条目数组：
+              1. 音频文件内置标签：ID3v2 USLT/ULT、SYLT/SLT（毫秒时间戳转
+                 [mm:ss.cc]）、TXXX:LYRICS 等；FLAC/OGG 的 Vorbis comment
+                 LYRICS/UNSYNCEDLYRICS；M4A 的 ©lyr。文本统一转成 UTF-8 LRC
+                 （ISO-8859-1/UTF-16 都会转换）；
+              2. 同目录 .lrc（/sdcard/xx/歌.mp3 → /sdcard/xx/歌.lrc）；
+              3. .ecov 对应目录（/sdcard/.ecov/xx/歌.lrc）。
+            内置歌词解析不出时间标签（纯文本歌词）时自动回退 .lrc。
+            支持：两位/三位毫秒、同时间戳双行（原文+翻译）、单条中
+            " / " 分隔的双行、[offset:] 偏移、UTF-8 BOM、CRLF。
+            边界：UTF-8、≤256KB、≤8192 条目、单行 ≤512 字符。
+
+    config LYRICS_SERIAL_LIVE
+        bool "按播放进度把歌词实时打印到串口（验证用）"
+        depends on LYRICS
+        default y
+        help
+            创建 100ms 轮询任务：按当前播放位置（毫秒）逐条打印时间、原文、
+            翻译（同一条只打印一次；暂停/停止时不打印；seek 后自动重新定位）。
+            115200 波特下每行约 6~10ms，平均 CPU 占用远低于 1%。
+            正式版请在 release overlay 关闭（本项目已默认关闭），播放页
+            直接读歌词数据，不打印。
+
+    # 系统字体固定走**位图**：font 分区里的 spiffs/system.npf（NPF1 预烘焙 24px 全字库，
+    # 运行时 esp_partition_mmap 直读；见 core/fonts/font_npf.c 与
+    # ideas_and_exps/NPF_FONT.md），**没有构建期开关**；NPF 挂载失败（分区为空/
+    # 镜像损坏/没刷字体）时运行时自动回退内嵌精简位图字库。
+    # ⚠ 字体镜像**不在固件里**：刷完固件还要用 esptool 手动把它刷进 font 分区
+    #   （`write_flash 0x600000 spiffs/system.npf`，见 ideas_and_exps/FONT_FLASH.md）。
+    #   换字体 = 用 tools/font 的流程重新烘焙 spiffs/system.npf，然后 idfc build +
+    #   重刷字体分区。
+    #   当前内容是 Droid Sans Fallback（AOSP/Apache-2.0，34,461 码位，24px 行高 32，
+    #   镜像 4.44MiB）；许可文本入库在 spiffs/DroidSansFallback-LICENSE.txt。
+
+    config UI_COVER_HW_JPEG
+        bool "封面用硬件 JPEG 解码器（ESP32-S31 JPEG codec）"
+        depends on SOC_JPEG_DECODE_SUPPORTED
+        default y
+        help
+            ESP32-S31 内置硬件 JPEG 编解码器（SOC_JPEG_DECODE_SUPPORTED）。
+            开启：封面解码走 esp_driver_jpeg（DMA2D 直写 PSRAM，460x460 实测
+                  约 10ms 量级），软件解码 esp_jpeg 只在硬件路径失败时兜底。
+            关闭：完全走 esp_jpeg（tjpgd 软件解码，460x460 约 100~300ms），
+                  用于 A/B 对比解码耗时或排查硬件路径问题。
+            两条路径的输出完全一致（RGB565 小端、紧凑 stride），切换不影响
+            界面代码。详见 core/image/cover_jpeg.c 与 ideas_and_exps/COVER_JPEG_HW.md。
+
+    # 注：默认封面不再有"RGB565 极速版 / 2bit 索引色版"二选一（原 UI_COVER_FLASH
+    #     已于 2026-11-17 删除）：Flash 里只存 2bit 索引色素材（约 52KB），首次
+    #     显示时由 core/image/default_cover_rgb.c 展开成 RGB565 放进 PSRAM，
+    #     debug / release 共用同一份素材，release 不再多背 423KB。
+    # 注：S31 平台（2026-11）的关机统一由 AXP2101 真断电负责：
+    # - "低电压自动伪关机"改为按电量百分比判据（见 power_service.c 的
+    #   LOW_BAT_SHUTDOWN_* 常量），不再使用 S3 的电压阈值配置项；
+    # - S3 的"暂停超时自动伪关机"迁移时曾移除，2026-11 按用户要求恢复，
+    #   配置项见下方 PAUSE_AUTO_SHUTDOWN_MIN（触发后走 AXP2101 真关机）。
+
+    config PAUSE_AUTO_SHUTDOWN_MIN
+        int "息屏且不在播放超时自动关机（分钟，0=关闭）"
+        default 10
+        range 0 60
+        help
+            设备处于**息屏且不在播放**（暂停或停止）状态持续超过该时长，
+            自动关机省电。亮屏时不计时（用户在看屏幕随时会操作）；播放中
+            不计时；充电中（VBUS 在位 / 正在充电）不累计，避免插着电时
+            自动关机。
+
+            ⚠ 与 S3 的差异：S3 是 deepsleep **伪关机**（按 B 键/双键唤醒），
+              S31 是 AXP2101 **真断电**，关机后要按电源键（或插充电器）开机。
+            ⚠ S3 原版只统计"暂停（PAUSED）"；这里把"停止（IDLE）"也算作
+              不在播放，长时间停在停止态同样会省电关机。
+            ⚠ 时钟锁屏（表盘显示或黑屏）下，仅"暂停播放 + 已黑屏"适用本规则：
+              暂停态进入时钟显示 10 分钟 → 熄屏 → 再 10 分钟自动关机；按键
+              操作重置倒计时（单击屏幕只切换主题，不重置）。非暂停态的锁屏
+              黑屏不触发。
+            ⚠ 关机前会保存播放现场（was_playing=false → 开机停在暂停态，
+              不会自动出声）。0 = 关闭该功能。
+
+    config UI_PPA_ACCEL
+        bool "PPA 混合加速（ESP32-S31 硬件 alpha blend）"
+        default y
+        help
+            启用后用 lv_draw_sw_register_blend_handler() 注册自定义混合回调，
+            把"向 RGB565 图层做图像混合"的操作交给 PPA 硬件（阻塞模式），
+            其余（A8 文字、mask、小面积、纯色填充）仍走 CPU。
+
+            与 CONFIG_LV_USE_PPA 的区别：那是 LVGL 9.4 自带的 PPA 绘制单元，
+            在 PARTIAL 渲染下有黑线与完成时序问题，本项目**不用**它；
+            这条路径对应官方固件 "PPA: register lvgl blend handle ok" 的做法。
+            实现见 core/ui/lvgl_ppa_accel.c，实验数据见 ideas_and_exps/PPA_ACCEL.md。
+
+    config UI_PPA_BLEND_MIN_PX
+        int "PPA 混合最小面积（像素）"
+        depends on UI_PPA_ACCEL
+        default 1500
+        help
+            小于该面积的图像混合直接走 CPU：PPA 每次操作有固定开销
+            （DMA2D 调度 + 中断 + 驱动校验），小块混合交给 PPA 反而更慢。
+            本项目 PARTIAL 渲染下单块最大 460x46 = 21160 px；
+            实测数据见 ideas_and_exps/PPA_ACCEL.md，按实测结果调整。
+
+    config UI_PPA_FILL_MIN_PX
+        int "PPA 纯色填充最小面积（像素，0=不用 PPA 填充）"
+        depends on UI_PPA_ACCEL
+        default 0
+        help
+            0 表示纯色填充全部走 CPU。实测 S31 的 PPA FILL 吞吐约
+            50M px/s，比 320MHz CPU 的软件填充慢一个数量级，因此默认关闭。
+            只有在大面积（接近整屏、单次几十万像素）时才可能划算，
+            需要时再按实测数据打开。
+
+    config UI_PPA_STATS
+        bool "打印 PPA 混合命中统计（每 200 次一次，调试用）"
+        depends on UI_PPA_ACCEL
+        default n
+        help
+            启用后每 200 次混合打印一次"PPA 命中数 + 平均耗时"，
+            用于确认当前面积门槛下真正走了多少硬件路径、每次多少微秒。
+
+    config UI_PPA_BENCH
+        bool "启动时跑 PPA/CPU 混合性能自测（调试用）"
+        depends on UI_PPA_ACCEL
+        default n
+        help
+            在 LVGL 初始化完成后，对同一块 460x46 的内部 RAM 缓冲做
+            CPU 填充 / PPA 填充 / CPU 混合（不透明、半透明）/ PPA 混合的
+            计时对比并打印。仅用于确定 UI_PPA_BLEND_MIN_PX，正式固件关闭。
+
+    config UI_DISPLAY_ROTATE_PPA
+        bool "画面旋转（PPA 硬件旋转，实验性）"
+        depends on SOC_PPA_SUPPORTED
+        default y
+        help
+            实验性功能：LVGL 仍按 460x460 竖屏渲染（不调 lv_display_set_rotation，
+            那是软件旋转、S3 时代实测帧率暴跌），只在 flush 回调里把每块绘制
+            缓冲交给 PPA 的 SRM 硬件旋转后按旋转后的坐标提交面板。
+            每块最大 460x46，旋转耗时约「100us 固定 + 旋转带宽」。
+
+            角度（顺时针 0/90/180/270）存 NVS，开机默认 0°（2026-11-16 起：
+            XIP from PSRAM 后 0° 列表滚动最差已到 40fps，而 90° 每块还要多一次
+            PPA 旋转与 s_tile 中转）；可在
+            设置菜单 →「显示设置」→「屏幕旋转方向」里**运行时切换**
+            （立即生效，无需重启）。
+
+            触摸坐标会按同一角度做逆变换跟随旋转；「显示设置」里的
+            「触屏校准」再按握持手型选择 29/30 缩放的锚角：
+            右撇子 = 旋转后左上角，左撇子 = 旋转后右上角（默认右撇子）。
+            实现与几何推导见 ideas_and_exps/PPA_ROTATE.md。
+
+            代价：内部 DMA RAM 多一块绘制缓冲大小的旋转输出缓冲（460x46x2B
+            ≈ 41KB，与 LVGL 单块绘制缓冲同尺寸，**开机总是分配**，这样运行时
+            切换不需要再申请）。分配失败或 PPA 方向自检失败时自动退回未旋转
+            路径（串口会打印原因）。
+            实测：静止 60fps，左右滑动/列表快速滚动帧率约降 20%（见
+            PPA_ROTATE.md §5）。
+
+    config UI_DISPLAY_ROTATE_STATS
+        bool "打印 PPA 旋转的一次性吞吐统计"
+        depends on UI_DISPLAY_ROTATE_PPA
+        default y
+        help
+            累计前 500 次旋转的耗时/像素数，打印一条平均耗时与吞吐后停止
+            统计（不会持续刷日志）。仅用于评估旋转本身的开销。
+
+    config UI_DRAW_BUF_IN_PSRAM
+        bool "LVGL 绘制缓冲放 PSRAM（实验，2026-11-16 第二轮）"
+        default n
+        help
+            把 LVGL 的两块绘制缓冲（V_RES/10，2×42368B ≈ 83KB）从内部
+            DMA RAM 改到 PSRAM（MALLOC_CAP_SPIRAM，仍 64B 对齐）。
+
+            动因：内部 RAM 与 IRAM 同一块 SRAM，是 S31 最紧缺的资源
+            （WiFi 常驻约 27KB 静态 + 65KB 运行时峰值、蓝牙控制器约 13KB
+            DMA）。省下 83KB 足以让 WiFi 与蓝牙同处一个固件。
+
+            代价（2026-11-15 第一轮实测，见
+            ideas_and_exps/PSRAM_DRAW_BUF_EXPERIMENT.md）：
+              · 0° 直发路径列表快速滚动 30 → 24fps（SPI 驱动还要为每块
+                41KB 分配内部 bounce 并 memcpy，低内存时有失败风险）；
+              · 90° PPA 旋转路径 24 → 23fps 左右（PPA 读 PSRAM 慢约 22%，
+                但输出仍在内部 s_tile，SPI 不碰 PSRAM）；
+              · 静止/跑马灯 61~63fps 不掉，开机到首帧不变。
+            旋转输出缓冲（s_tile）**始终留内部 DMA RAM**，这是 90° 路径
+            能保持帧率的关键，不要跟着搬到 PSRAM。
+
+            默认关。开着时 lvgl_ppa_accel 会放开"混合目标必须在内部 RAM"
+            的限制（按 data_size 校验防 msync 越界）。
+
+    config UI_LVGL_PIN_HOT_OBJECTS
+        bool "把滚动列表的热点 LVGL 对象钉在内部 RAM（路径B）"
+        default n
+        help
+            开启：创建两个滚动列表页（目录/播放列表）的 LVGL 对象时打开
+            lvgl_mem 的"热点对象窗口"，把这些对象及其文本缓冲钉在内部 RAM
+            （core/ui/lvgl_mem.c 的路径B）。ESP32-S3 时代（LVGL 9.4 + 240MHz、
+            对象堆约 88KB 而 D 缓存仅 32KB）实测列表快速滚动 21fps vs 11fps，
+            所以当时默认开启。
+            关闭：窗口内所有分配仍然走 PSRAM（16MB，充裕），内部 RAM 只留给
+            DMA 绘制缓冲、驱动 DMA 与实时任务栈。
+            2026-11 迁到 ESP32-S31（320MHz）后重新评估：内部 RAM 比 S3 时代宽裕，
+            而 S31 后续要接 WiFi/BT（两者都要吃内部 RAM/IRAM），因此默认关闭。
+            真机实测（同一份 debug 构建）：
+              · 内部 RAM 稳态 147,175 B → 167,707 B（+20.5KB）；
+                开机完成最大连续块 31,744 B → 86,016 B（+53KB）；
+              · 歌曲列表快速滚动 24~36fps，用户确认可接受。
+            完整数据与复现方法见 ideas_and_exps/IRAM_OBJECTS_PSRAM_S31.md。
+            若以后真机觉得列表滚动不可接受，把本项改回 y 即可恢复（无需改代码）。
+
+    config PMU_KEY_IRQ
+        bool "AXP2101 电源键中断（GPIO49 短按/长按/按下/抬起）"
+        default y
+        help
+            使能 AXP2101 的电源键中断：GPIO49 下降沿 ISR 只投递事件，
+            由 PSRAM 栈任务读 0x49 并写 1 清。除短按/长按外还使能
+            **按下/抬起边沿**（0x41=0x0F），用于维护"电源键当前是否按住"，
+            供 button_service 判定双键同时按下。
+            ⚠ 本板 INT 为开漏低有效（外部 4.7k 上拉）；中断里绝不做 I²C。
+            ⚠ 只使能电源键相关中断（0x40/0x42 清零）：若把默认全开的中断源
+              都打开，电量计 SOC 更新等事件会让 IRQ 线持续拉低，变成中断风暴。
+            关闭后电源键仍由 PMU 硬件处理开关机，只是固件收不到按键事件。
+
+    config PMU_BAT_CAPACITY_MAH
+        int "电池典型容量（mAh，仅用于界面显示）"
+        default 600
+        range 100 5000
+        help
+            本机电池的**典型容量**（mAh），设置菜单 →「电源选项」里的
+            「典型容量」一行直接显示这个值（默认 600mAh，与 FakePodNano Pro
+            的 600mAh 电芯一致）。
+            ⚠ 纯展示值，不参与电量计算/续航估算；换电池后按实际容量修改即可
+              （idfc 的过期检测会自动重新配置构建）。
+
+    config PMU_CHARGE_CONFIG
+        bool "启动时下发 600mAh 电池充电参数（ICC 300mA / ITERM 50mA / CV 4.2V）"
+        default n
+        help
+            开启后在 AXP2101 初始化时写充电寄存器：恒流 300mA（0.5C）、
+            截止电流 50mA（出厂 125mA 会在 80~90% 就判充满）、恒压 4.2V。
+            ⚠ 只改充电相关寄存器（0x62/0x63/0x64），不动 DCDC/LDO 电源轨。
+            ⚠ 默认**关闭**：首次上板应先只读确认电压/充电状态，确认电池规格
+              与本板 600mAh 电芯一致后再打开；每块板子的 EFUSE 默认值可能不同。
+
+    config RTC_AUTO_INIT_PROJECT_EPOCH
+        bool "RTC 未初始化时用项目诞生日校时"
+        default y
+        help
+            PCF85063A 的时间无效时（OS=1 振荡停止 / 读回出厂默认 / 字段非法），
+            写入**项目诞生日**——git 仓库首个提交的时间 2026-08-30 13:45:41
+            (+0800)——作为首次校时，避免界面显示 2000-01-01 或停走的时间。
+            ⚠ 只在无效时写，绝不覆盖备用电源保住的走时；也绝不发软件复位。
+            ⚠ 这不是固件编译时间（编译时间会随每次构建变化）。
+
+    # ------------------------------------------------------------------
+    # 固件世界（表世界 / 里世界；单固件运行时分支，见 MERGED_FIRMWARE.md）
+    # ------------------------------------------------------------------
+    # 2026-11-24 起**只有一份固件**：播放器（表世界）与 USB传歌/USB声卡
+    # （里世界）编进同一个 app，开机时由 PCF85063A `RAM_byte(0x03)` 的
+    # bit1:0 决定运行哪个分支（与双固件时代的用户体验完全一致）：
+    #   · bit1:0 = 0b00 → 表世界（默认，日常开机跑的就是它）；
+    #   · bit1:0 = 0b01 → 里世界（表世界里点「更多功能」时写入并重启）。
+    # App 读到请求后**立刻清掉**（一次性请求），因此里世界内任何崩溃/看门狗复位
+    # 都会自动回表世界；「回到表世界」= esp_restart()，仍然 0 次 flash 擦写。
+    # 两个分支严格互斥：表世界不初始化 TinyUSB，里世界不初始化音频/蓝牙
+    # （静态代码/数据当然都在镜像里，见 MERGED_FIRMWARE.md §3）。
+
+    # ⚠ 2026-11 起"调试：开机自动进里世界"不再走 Kconfig，改用 quickconfig
+    #   `BOOT_TO_INNER`（`idfc build -qc BOOT_TO_INNER`）：它在 app_main 的
+    #   世界分派点直接把本次启动判成里世界，不写 RTC、不重启、不需要保存播放
+    #   现场与关 DAC。旧的 `CONFIG_FIRMWARE_SYNC_AUTOSTART`（开机 2 秒后写请求位
+    #   再重启）已经删除——两套实现并存只会让人误以为它们行为一样。
+    #   见 idfc_buildconfig.json 的 QuickConfigs 与 main/main.c 的 app_main。
+
+    config FIRMWARE_VERSION_STRING
+        string "固件版本号（显示在设置-关于页）"
+        default "2.0.4.8"
+        help
+            用户可见的固件版本标识，仅用于"关于"页展示，不影响功能。
+            发版时修改此值即可（idfc 的过期检测会自动重新配置构建）。
+
+endmenu

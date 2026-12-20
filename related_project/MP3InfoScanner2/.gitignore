@@ -1,0 +1,14 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+
+# 构建产物（bin/obj 已整体忽略，这里再兜底列一遍常见文件，
+# 防止以后改输出目录时把 exe.config / pdb 带进仓库）
+*.exe.config
+*.pdb
+
+# 歌词测试脚本的合成样本与产物（tests/make_lyrics_test_files.py 生成）
+tests/lib/
+tests/out*/

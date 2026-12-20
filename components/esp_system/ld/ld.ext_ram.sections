@@ -1,0 +1,64 @@
+#include "sdkconfig.h"
+#include "ld.common"
+
+#if CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY || CONFIG_SPIRAM_ALLOW_NOINIT_SEG_EXTERNAL_MEMORY
+  /**
+   * Dummy section to skip flash rodata sections in case `ext_ram_seg`
+   * and `flash_rodata_seg` are on the same bus.
+   */
+  .ext_ram.dummy (NOLOAD) :
+  {
+    HIDDEN(_ext_ram_on_same_bus = ORIGIN(ext_ram_seg) == ORIGIN(flash_rodata_seg));
+    /* [FakePodNano project patch, 2026-11-23] Upstream IDF 6.1 used a plain
+     * absolute assignment here:
+     *   . = _ext_ram_on_same_bus ? ORIGIN(ext_ram_seg) + (_rodata_reserved_end - _flash_rodata_dummy_start) : 0;
+     * which assumes the location counter equals _rodata_reserved_end on entry.
+     * But `ld.flash.sections` defines _rodata_reserved_end at the BEGINNING of
+     * `.flash.rodata_noload`, and with XIP-from-PSRAM ext_ram_seg and
+     * flash_rodata_seg are the same region (S31: both start at 0x50000020), so
+     * the noload payload pushes the location counter past it. The assignment
+     * then moves the counter BACKWARDS and ld aborts with:
+     *   cannot move location counter backwards (from ... to ...)
+     * Any non-empty rodata_noload triggers it. The inner-world build links
+     * Wi-Fi, whose esp_wifi/linker.lf puts the wlog_debug/verbose sections
+     * (higher than LOG_MAXIMUM_LEVEL, measured 16,064 B) into rodata_noload,
+     * so it fails deterministically.
+     * Fix: never move the counter backwards. With an empty noload the result
+     * is byte-identical to upstream; with a non-empty one the counter keeps
+     * its current value and is then page-aligned, placing .ext_ram.bss in the
+     * first page after the noload payload.
+     * NOTE: keep this file pure ASCII -- ldgen.py reads the preprocessed copy
+     * with the system locale codec (GBK here) and fails on UTF-8 bytes.
+     * Details: ideas_and_exps/EXT_BSS_XIP_LINKER_CONFLICT.md */
+    . = _ext_ram_on_same_bus ? MAX(ABSOLUTE(.), ORIGIN(ext_ram_seg) + (_rodata_reserved_end - _flash_rodata_dummy_start)) : 0;
+    . = ALIGN(_ext_ram_on_same_bus ? _esp_mmu_page_size : 0);
+  } > ext_ram_seg
+
+#if CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
+  /* This section holds .ext_ram.bss data, and will be put in PSRAM */
+  .ext_ram.bss (NOLOAD) :
+  {
+    _ext_ram_bss_start = ABSOLUTE(.);
+
+    SECTION_MAPPINGS(extern_ram)
+
+    ALIGNED_SYMBOL(4, _ext_ram_bss_end)
+  } > ext_ram_seg
+#endif // CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
+
+#if CONFIG_SPIRAM_ALLOW_NOINIT_SEG_EXTERNAL_MEMORY
+  /**
+   * This section holds data that won't be initialized at startup.
+   * This section is located in the External RAM region.
+   */
+  .ext_ram_noinit (NOLOAD) :
+  {
+    _ext_ram_noinit_start = ABSOLUTE(.);
+
+    SECTION_MAPPINGS(extram_noinit)
+    *(.ext_ram_noinit*)
+
+    ALIGNED_SYMBOL(4, _ext_ram_noinit_end)
+  } > ext_ram_seg
+#endif // CONFIG_SPIRAM_ALLOW_NOINIT_SEG_EXTERNAL_MEMORY
+#endif // CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY || CONFIG_SPIRAM_ALLOW_NOINIT_SEG_EXTERNAL_MEMORY

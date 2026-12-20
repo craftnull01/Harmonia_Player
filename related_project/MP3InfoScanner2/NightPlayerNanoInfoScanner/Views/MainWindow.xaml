@@ -1,0 +1,245 @@
+<Window x:Class="NightPlayerNanoInfoScanner.Views.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="FakePodNano × NightPlayer - 封面扫描工具 v2"
+        Width="1080" Height="720" MinWidth="900" MinHeight="600"
+        WindowStartupLocation="CenterScreen"
+        Background="{StaticResource WindowBrush}"
+        Foreground="{StaticResource TextPrimaryBrush}"
+        FontFamily="{StaticResource AppFont}"
+        FontSize="12"
+        Icon="pack://application:,,,/Assets/app.ico"
+        AllowDrop="True"
+        Loaded="OnWindowLoaded"
+        Drop="OnWindowDrop">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- ============================ 命令栏 ============================ -->
+        <Border Grid.Row="0" Background="{StaticResource SurfaceBrush}"
+                BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1"
+                Padding="16,7">
+            <Grid>
+                <StackPanel Orientation="Horizontal">
+                    <Image Source="pack://application:,,,/Assets/app.ico" Width="18" Height="18"
+                           RenderOptions.BitmapScalingMode="HighQuality" />
+                    <TextBlock Text="封面扫描工具" FontSize="14" FontWeight="SemiBold"
+                               Margin="8,0,0,0" VerticalAlignment="Center" />
+                    <TextBlock Text="v2" FontSize="11" Foreground="{StaticResource TextTertiaryBrush}"
+                               Margin="6,0,0,0" VerticalAlignment="Center" />
+                </StackPanel>
+                <Button Content="写入 WiFi 对时信息" Style="{StaticResource ToolbarButton}"
+                        HorizontalAlignment="Right" Command="{Binding WifiCommand}"
+                        ToolTip="写入 &lt;音乐库&gt;\.ecov\wifi.txt" />
+            </Grid>
+        </Border>
+
+        <!-- ============================ 工具栏 ============================ -->
+        <Border Grid.Row="1" Background="{StaticResource ToolbarBrush}"
+                BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1"
+                Padding="16,10">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <Grid Grid.Row="0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="音乐库" VerticalAlignment="Center"
+                               Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,8,0" />
+                    <TextBox Grid.Column="1" Style="{StaticResource InputTextBox}"
+                             Text="{Binding LibraryPath, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                             ToolTip="可以直接粘贴路径，或点右侧“浏览…”" />
+                    <Button Grid.Column="2" Content="浏览…" Style="{StaticResource SecondaryButton}"
+                            Width="76" Margin="8,0,0,0" Command="{Binding BrowseCommand}" />
+                </Grid>
+
+                <Grid Grid.Row="1" Margin="0,8,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock Text="模式" VerticalAlignment="Center"
+                               Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,8,0" />
+                    <ComboBox Grid.Column="1" Style="{StaticResource AppComboBox}" Width="132"
+                              ItemsSource="{Binding Modes}" SelectedItem="{Binding SelectedMode}"
+                              DisplayMemberPath="Name" ToolTip="{Binding ModeDescription}" />
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
+                                Margin="16,0,0,0">
+                        <CheckBox Content="全量重扫" Style="{StaticResource AppCheckBox}"
+                                  IsChecked="{Binding ForceRescan}"
+                                  ToolTip="忽略增量，全部重写" />
+                        <CheckBox Content="提取内嵌歌词" Style="{StaticResource AppCheckBox}"
+                                  IsChecked="{Binding ExtractLyrics}" Margin="14,0,0,0"
+                                  ToolTip="把标签里的 USLT/SYLT（以及 Vorbis LYRICS、MP4 ©lyr）写成 .ecov\&lt;相对路径&gt;.lrc；只在 .npd 需要重写时才检查歌词。没有时间标签的歌词会被跳过并记警告。" />
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="3" Orientation="Horizontal">
+                        <Button Content="停止" Style="{StaticResource SecondaryButton}" Width="64"
+                                Margin="0,0,8,0" Command="{Binding CancelCommand}" />
+                        <Button Content="开始扫描" Style="{StaticResource PrimaryButton}" Width="96"
+                                Command="{Binding StartCommand}" IsDefault="True" />
+                    </StackPanel>
+                </Grid>
+            </Grid>
+        </Border>
+
+        <!-- ============================ 主体 ============================ -->
+        <Grid Grid.Row="2" Margin="16,14,16,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="320" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- 左：封面 + 曲目信息 -->
+            <Grid Grid.Column="0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <Grid Grid.Row="0">
+                    <TextBlock Text="封面" Style="{StaticResource SectionTitleText}" />
+                    <TextBlock Text="460 × 460" Style="{StaticResource CaptionText}"
+                               HorizontalAlignment="Right" VerticalAlignment="Center" />
+                </Grid>
+
+                <Border Grid.Row="1" Width="300" Height="300" Margin="0,8,0,0"
+                        HorizontalAlignment="Left"
+                        Background="#1E1E1E" BorderBrush="{StaticResource BorderStrongBrush}"
+                        BorderThickness="1">
+                    <Grid>
+                        <TextBlock Text="暂无封面" Foreground="#8A8A8A" FontSize="12"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                   Visibility="{Binding HasCurrentCover, Converter={StaticResource InverseBoolToVis}}" />
+                        <Image Source="{Binding CurrentCover}" Stretch="Uniform"
+                               RenderOptions.BitmapScalingMode="HighQuality"
+                               Visibility="{Binding HasCurrentCover, Converter={StaticResource BoolToVis}}" />
+                    </Grid>
+                </Border>
+
+                <StackPanel Grid.Row="2" Margin="0,10,0,0">
+                    <TextBlock Text="{Binding CurrentTitle}" FontSize="16" FontWeight="SemiBold"
+                               TextWrapping="Wrap" MaxHeight="46" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{Binding CurrentSubtitle}" FontSize="12" Margin="0,3,0,0"
+                               Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap"
+                               MaxHeight="34" TextTrimming="CharacterEllipsis" />
+                    <TextBlock FontSize="11" Margin="0,8,0,0" Foreground="{StaticResource TextSecondaryBrush}"
+                               Visibility="{Binding CurrentGainText, Converter={StaticResource EmptyStringToVis}}">
+                        <Run Text="{Binding CurrentGainText, Mode=OneWay}" />
+                        <Run Text="  ·  " />
+                        <Run Text="{Binding CurrentFormatText, Mode=OneWay}" />
+                    </TextBlock>
+                    <TextBlock Text="{Binding CurrentPath}" FontSize="11" Margin="0,6,0,0"
+                               Foreground="{StaticResource TextTertiaryBrush}"
+                               TextTrimming="CharacterEllipsis" ToolTip="{Binding CurrentPath}" />
+                </StackPanel>
+            </Grid>
+
+            <!-- 右：进度 + 日志 -->
+            <Grid Grid.Column="1" Margin="18,0,0,0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <!-- 进度 -->
+                <StackPanel Grid.Row="0">
+                    <Grid>
+                        <TextBlock Text="扫描进度" Style="{StaticResource SectionTitleText}" />
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <TextBlock Text="{Binding ElapsedText}" FontSize="11"
+                                       Foreground="{StaticResource TextSecondaryBrush}" />
+                            <TextBlock Text="{Binding EtaText}" FontSize="11" Margin="10,0,0,0"
+                                       Foreground="{StaticResource TextTertiaryBrush}" />
+                        </StackPanel>
+                    </Grid>
+                    <ProgressBar Style="{StaticResource FlatProgressBar}" Maximum="100"
+                                 Value="{Binding ProgressValue, Mode=OneWay}" Margin="0,6,0,0" />
+                    <Grid Margin="0,5,0,0">
+                        <TextBlock Text="{Binding ProgressText}" FontSize="11"
+                                   Foreground="{StaticResource TextSecondaryBrush}" />
+                        <TextBlock Text="{Binding PercentText}" FontSize="11" FontWeight="SemiBold"
+                                   HorizontalAlignment="Right" />
+                    </Grid>
+                    <TextBlock Text="{Binding StatsText}" FontSize="11" Margin="0,6,0,0"
+                               Foreground="{StaticResource TextSecondaryBrush}" />
+                    <Border Height="1" Background="{StaticResource BorderBrush}" Margin="0,12,0,0" />
+                </StackPanel>
+
+                <!-- 日志 -->
+                <Grid Grid.Row="1" Margin="0,10,0,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="日志" Style="{StaticResource SectionTitleText}" />
+                            <TextBlock Text="{Binding LogCountText}" FontSize="11" Margin="8,0,0,0"
+                                       Foreground="{StaticResource TextTertiaryBrush}" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <ComboBox Style="{StaticResource AppComboBox}" Width="104"
+                                      ItemsSource="{Binding FilterOptions}" SelectedItem="{Binding SelectedFilter}" />
+                            <Button Content="清空" Style="{StaticResource ToolbarButton}" Margin="6,0,0,0"
+                                    Command="{Binding ClearLogCommand}" />
+                            <Button Content="保存…" Style="{StaticResource ToolbarButton}"
+                                    Command="{Binding SaveLogCommand}" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Border Grid.Row="1" Margin="0,8,0,0" Background="{StaticResource SurfaceBrush}"
+                            BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
+                        <Grid>
+                            <ListBox x:Name="LogList" ItemsSource="{Binding VisibleLog}"
+                                     Style="{StaticResource LogListBox}" />
+                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center"
+                                        Visibility="{Binding IsLogEmpty, Converter={StaticResource BoolToVis}}">
+                                <TextBlock Text="扫描时的警告与错误会显示在这里"
+                                           Foreground="{StaticResource TextTertiaryBrush}" FontSize="12" />
+                                <TextBlock Text="也可以把音乐库文件夹直接拖进窗口"
+                                           Foreground="{StaticResource TextTertiaryBrush}" FontSize="11"
+                                           HorizontalAlignment="Center" Margin="0,4,0,0" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                </Grid>
+            </Grid>
+        </Grid>
+
+        <!-- ============================ 状态栏 ============================ -->
+        <Border Grid.Row="3" Background="{StaticResource SurfaceBrush}"
+                BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0"
+                Padding="16,5" Margin="0,12,0,0">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding StatusText}" FontSize="11"
+                           Foreground="{StaticResource TextSecondaryBrush}"
+                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                           ToolTip="{Binding OutputPathText}" />
+                <Button Grid.Column="1" Content="打开 .ecov" Style="{StaticResource LinkButton}"
+                        Command="{Binding OpenOutputCommand}" />
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

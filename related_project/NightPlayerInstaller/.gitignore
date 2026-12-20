@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 ZYFDroid
+# SPDX-License-Identifier: Unlicense
+#
+# 构建产物（与仓库根 .gitignore 的 *.exe 规则互补：这里忽略整个目录）
+bin/
+obj/

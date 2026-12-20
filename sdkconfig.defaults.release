@@ -1,0 +1,31 @@
+# Release 构建差异配置（叠加在 sdkconfig.defaults 之后）
+# 用途：正式使用 —— 完整字体，关闭全部调试功能。
+# 使用：idf.py -B build/release -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.release" build
+
+# 编译优化：Performance（-O2）—— 运行性能优先（公共默认已是，显式声明）
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+
+# 完整字体（内嵌位图）：**已停用**（2026-10 字体 TTF 化）。
+# 界面字体改由 font 分区的 MiSans TTF + FreeType 提供，汉字覆盖比内嵌完整版
+# 字库更全且不占固件（原完整版字库 2.4MB 把固件顶到 4.1MB，现在整份不参与构建）。
+# 若要把 UI_FONT_TTF 关掉退回内嵌字体，再打开本项（回退字体用完整版）：
+# CONFIG_UI_SYSTEM_FONT_FULL=y
+# 默认封面（2026-11-17 起）：Flash 只存 2bit 索引色素材（约 52KB），直接使用；
+# 原 UI_COVER_FLASH 选项与 423KB 的 RGB565 素材已删除，release 不再多背 423KB。
+# （运行时展开成 RGB565 的实验暂关闭，见 ideas_and_exps/DEFAULT_COVER_RGB565_INVESTIGATION.md）
+
+# 调试功能全部关闭（触摸区域测试与电池电压日志已改为运行时开关，默认关，
+# 见设置→关于→开发者选项；此处仅剩编译级调试项）
+# CONFIG_PERFORMANCE_MONITOR is not set
+# CONFIG_MEM_TRACE is not set
+# CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS is not set
+# 屏幕右下角的 FPS/CPU 性能监视由 LVGL 自带 sysmon 提供（基础配置里
+# CONFIG_LV_USE_SYSMON=y / CONFIG_LV_USE_PERF_MONITOR=y 保持编入），
+# 运行时由「关于 → 开发者选项 → 性能监视（FPS/CPU）」开关控制，默认关
+# （NVS 键 perfmon，默认 0；关闭时隐藏标签并暂停统计定时器，不占屏幕）。
+# ⚠ 不要在这里写 "# CONFIG_LV_USE_PERF_MONITOR is not set"——那会把监视器
+# 编译裁掉，开发者选项里的开关就失效了。
+
+# 歌词逐条串口打印仅验证阶段用：release 关闭（歌词解析本身仍启用，
+# 后续播放页直接读 lyrics_get_current，不打印）。
+# CONFIG_LYRICS_SERIAL_LIVE is not set

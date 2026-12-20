@@ -1,0 +1,39 @@
+version: 1.0.0
+
+dependencies:
+  espressif/esp_lcd_touch: ^1.1.2
+  idf: '>5.0.4,!=5.1.1'
+
+  espressif/esp_jpeg:
+    version: ^1.3.1
+
+  # 蓝牙重采样用的点积（dsps_dotprod_f32）。
+  # ⚠ 版本**精确钉死**：patches/esp_dsp_dotprod_only/ 里放的是一份改过的
+  #   1.8.2 CMakeLists.txt 整文件（只编 dotprod 的 ANSI 实现），升级版本时
+  #   必须同步更新那份补丁，否则会编到上游的 Xtensa 汇编/额外模块。
+  espressif/esp-dsp: 1.8.2
+  lvgl/lvgl:
+    version: 9.4.0
+    public: true
+
+  # 里世界固件的 USB 传歌（USB Mass Storage，把 SD 卡暴露成 U 盘）。
+  # 2.x 才有 tinyusb_msc 组件（tinyusb_msc.h）与 tinyusb_default_config.h，
+  # 且只有 2.x 的 TinyUSB 移植支持 ESP32-S31 的 USB OTG HS（UTMI PHY）。
+  # ⚠ 只有里世界分支（表里世界二合一后的运行时分支）引用它。
+  espressif/esp_tinyusb:
+    version: ^2.0.1~1
+
+  # 音频编解码库（2026-11 起 A2DP 改用 external codec，应用层编解码）：
+  #   · A2DP Source（表世界推歌给耳机）：PCM → esp_sbc_enc_process() / AAC 编码
+  # 只用到 SBC，Kconfig 里把其它编解码器全关掉（见 sdkconfig.defaults）。
+  # ⚠ 版本**精确钉死**：包头（esp_audio_dec.h / esp_sbc_dec.h / esp_sbc_enc.h）
+  #   与预编译库必须同源；升级时先读 CHANGELOG 再改这里。
+  espressif/esp_audio_codec: "2.6.2"
+
+  # 系统字体为 NPF1 位图全字库（font 分区里的 spiffs/system.npf，运行时 mmap），
+  # 不再依赖 espressif/freetype（2026-11 从 TTF 改回位图时删除）。
+  #
+  # ⚠ 已删除 esp_lcd_sh8601（2026-11）：本项目显示驱动是本地组件
+  #   components/esp_lcd_qspi_amoled（由 SH8601 派生后独立维护），main 与各组件
+  #   里都没有任何代码 include esp_lcd_sh8601.h，它只是历史遗留的 public 依赖，
+  #   白白参与构建（1 个编译单元）并拉进 cmake_utilities 之外的额外依赖。

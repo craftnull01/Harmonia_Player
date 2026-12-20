@@ -1,0 +1,84 @@
+# ===== 构建产物 =====
+build/
+managed_components/
+dist/
+*.bin
+*.elf
+*.map
+*.o
+*.a
+*.out
+*.exe
+*.hex
+*.uf2
+flasher_args.json
+sdkconfig
+sdkconfig.old
+
+# 字体镜像由 assets/font/system.ttf + assets/icons + spiffs/font_replacement.csv 生成
+/spiffs/system.npf
+
+# ===== 日志、临时文件与系统文件 =====
+*.log
+*.tmp
+*.bak
+*~
+*.swp
+*.swo
+.DS_Store
+.AppleDouble
+.LSOverride
+.directory
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+tempdir/
+
+# ===== 本地工具状态（idfc / IDE / 语言服务器）=====
+.idfc/
+main/idfc_quickconfig.h
+.espressif/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+install_manifest.txt
+CTestTestfile.cmake
+compile_commands.json
+.clangd/
+.ccls-cache/
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.sln.docstates
+
+# ===== Python / Node 依赖与环境 =====
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+venv/
+.venv/
+env/
+node_modules/
+package-lock.json
+npm-debug.log*
+
+# ===== 密钥与环境变量（不要提交 API Key / 口令）=====
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.crt
+*.cer
+
+# ===== 本地发布/打包残留（按项目目录忽略）=====
+# 若将来在 related_project 下生成编译输出，已被上面 *.exe / bin / obj 规则覆盖。
+**/bin/
+**/obj/

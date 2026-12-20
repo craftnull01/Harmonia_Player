@@ -1,0 +1,151 @@
+# Name,   Type, SubType, Offset,   Size, Flags
+# 静态分区布局（偏移全部显式指定，锁定地址不随工具自动分配漂移）：
+#   bootloader @ 0x0         —— CONFIG_BOOTLOADER_OFFSET_IN_FLASH（S31 实际 0x2000，sdkconfig 控制）
+#   分区表      @ 0x8000     —— CONFIG_PARTITION_TABLE_OFFSET（默认 0x8000，sdkconfig 控制）；
+#                               分区表自身占用到 0x9000，故下方 nvs 从 0x9000 起
+#   nvs      @ 0x9000   (0x6000 = 24KB)        配置/用户数据
+#   phy_init @ 0xF000   (0x1000 = 4KB)         射频校准数据
+#   factory  @ 0x10000  (0x400000 = 4MB)       应用固件：**唯一一份**（表世界 + 里世界分支）
+#   cdrom    @ 0x410000 (0x1F0000 ≈ 1.94MB)    电脑版工具镜像（"NPCD"+CRC32+长度+exe），
+#                                              由 tools/pack_cdrom.py 生成，见 CDROM_TOOL.md
+#   font     @ 0x600000 (6MB)                  NPF1 位图全字库镜像 system.npf，**裸二进制、无文件系统**
+#   ota_0    @ 0xC00000 (4MB)                  原「里世界固件」槽；2026-11-24 二合一后
+#                                              **不再使用**（未分配，留给以后扩 factory）
+#
+# ---------- 布局原则（2026-11-17 第七次重排确立，务必遵守） ----------
+# 1) **nvs / phy_init / font 的偏移不要动**：动了就丢用户配置 / 字体数据。
+# 2) font 与 app 分区（factory / ota_0）的起始偏移都要按 64KB（SPI_FLASH_MMU_PAGE_SIZE）
+#    对齐：font 要整段 mmap，app 分区偏移 gen_esp32part.py 也会检查。
+#    cdrom 是 data 分区，没有对齐要求，但它两边正好都落在 64KB 边界上（0x410000 / 0x600000），
+#    现布局**没有留下任何空隙**。
+# 3) **otadata 已删除（2026-11-17）**：启动分区只由 PCF85063A `RAM_byte(0x03)` 决定，
+#    2026-11-24 起改由 **IDF 标准 bootloader 直接启动 factory**，世界（表/里）在
+#    App 内按同一个 RTC 字节分派（自定义 bootloader 已删除，见 MERGED_FIRMWARE.md）。
+#    App 侧只用 `esp_ota_get_running_partition()`（按代码地址反查分区，不读 otadata）。
+#    删掉它腾出的 8KB 并进 cdrom，于是**不再生成 ota_data_initial.bin**，`idfc flash`
+#    也不会再多写一段 otadata。
+# 4) **只有一份 app 镜像，装进 factory(4MB)**（release/debug 都在 3.3MB 量级）。
+#    ota_0(4MB) 自 2026-11-24 起不再使用，也不用再往那里烧任何东西。
+#
+# ---------- 为什么删掉了 pldata 分区（2026-11-16） ----------
+# 播放列表数据已从 flash 分区搬到 **SD 卡文件** `/sdcard/.ecov/pldata.bin`
+# （开机整块读进 PSRAM，扫描末尾原子写回；详见 ideas_and_exps/PLDATA_ON_SDCARD.md）。
+# 固件完全不读写 flash 里的旧 pldata 分区，于是把这块 4MB 让给了里世界固件（ota_0）。
+# 副作用：**旧 pldata 分区里遗留的播放列表数据直接作废**，第一次开机走一次
+# 自动扫描（9047 首约 2.3s）并生成卡上的缓存文件。本版尚未发布、用户首次是全量
+# 刷入，所以这次重排不需要任何升级兼容代码。
+#
+# ---------- 为什么删掉了 otadata（2026-11-17） ----------
+# 2026-11-16 起「表世界 / 里世界」的启动选择**完全由 PCF85063A RAM_byte(0x03) 的
+# bit1:0 决定**（自定义 bootloader，见 RTC_BOOT_PARTITION.md），otadata 早已不参与
+# 决策、也不再被读写。之前保留它只是"IDF 的 OTA 基础设施仍然要求分区表里存在
+# otadata 分区"的保险；核对 IDF 6.1 源码后确认本项目的用法不需要：
+#   · bootloader：`bootloader_utility_load_partition_table()` 找不到 otadata 时把
+#     `bs->ota_info.offset` 置 0；`bootloader_utility_get_selected_boot_partition()`
+#     在这种情况下直接返回 FACTORY_INDEX；`set_actual_ota_seq()` 被
+#     `ota_has_initial_contents`（静态 false）挡住，不会去写偏移 0。
+#   · App：唯一调用的是 `esp_ota_get_running_partition()`，它用
+#     `spi_flash_cache2phys()` 反查代码所在 app 分区，**不读 otadata**；
+#     `esp_ota_get_boot_partition()` / `esp_ota_set_boot_partition()` 本项目都没有调用。
+# 所以这 8KB 是纯浪费，删掉后并入下面的 cdrom。
+#
+# ---------- 为什么曾经有 factory + ota_0 两个 app 分区（历史；2026-11-24 已合并） ----------
+# 2026-11 的双固件方案：WiFi 对时的协议栈（esp_wifi/lwip/wpa_supplicant）与 USB 传歌
+# 的设备栈（TinyUSB MSC）都不进主固件——前者要多吃约 27KB 内部 RAM（静态）+ 65KB
+# （运行时），后者要独占 SD 卡并常驻端点缓冲。于是拆成"表世界（factory）+ 里世界
+# （ota_0）"两个固件，由自定义 bootloader 读 RTC 字节选分区。
+#
+# **2026-11-24 表里世界二合一**（见 ideas_and_exps/MERGED_FIRMWARE.md）：
+#   · 两个世界编进**同一个 app**，仍然按 PCF85063A RAM_byte(0x03) 的 bit1:0 分派，
+#     但分派发生在 App 内（`app_main` 读一次、缓存、立刻清零）；
+#   · 自定义 bootloader 与 `bootloader_components/` 已删除，回归 IDF 标准
+#     bootloader（没有 otadata 时它直接启动 factory）；
+#   · 因此 **ota_0 不再使用**：不再需要往 0xC00000 手工烧任何东西，`idfc flash`
+#     一条命令烧完 bootloader + 分区表 + 唯一固件；
+#   · 静态增量（WiFi 29KB + TinyUSB 17.6KB + 主栈 8KB）靠 ext BSS 搬 PSRAM 与
+#     MSC 缓冲调小来消化，实测表世界内部 RAM 仍够（见 MERGED_FIRMWARE.md §4）。
+# ota_0 这 4MB 暂时留着不分配：factory 当前 4MB 够用，以后要扩成 5.94MB
+# （0x10000..0x600000）就得把 cdrom 挪到 0xC00000，属于后续可选项（§6.7）。
+#
+# ---------- cdrom 分区（2026-11-17 新增；现装「电脑版工具」镜像） ----------
+# 名字是"CD-ROM"的托管形式，子类型用自定义 data 0x42（与 font 的 0x41 同一套
+# 自定义编号），**不绑定任何文件系统**：里面是一段带头的裸二进制
+#
+#     +0  magic "NPCD" | +4 crc32(payload) | +8 payload 长度 | +12 payload
+#
+# payload = spiffs/NightPlayerNanoInfoScanner.exe（Windows 端配套工具，源码在
+# related_project/MP3InfoScanner2），供设置 →「电脑版工具」导出到 SD 卡根目录。
+# 镜像由 tools/pack_cdrom.py 生成到 spiffs/cdrom.bin（exe 与 cdrom.bin 都**不入库**，
+# 本地按需生成），
+# 刷写：esptool write-flash 0x410000 spiffs/cdrom.bin，或整片全量固件。
+# 固件端 main/core/storage/cdrom_tool.c 用 esp_partition_find_first 按 label
+# "cdrom" 查找，逐块 esp_partition_read 读取（**不用 mmap**，见该文件头注释）。
+# 详细设计、刷写与验证步骤见 ideas_and_exps/CDROM_TOOL.md。
+#
+# ---------- 尺寸核算（2026-11-24 实测，二合一后） ----------
+#   合并固件（release）3,262,400 B 量级，槽 0x400000（4,194,304 B）→ 余约 0.9MiB
+#   合并固件（debug）  3.4MB 量级 → 仍放得下（构建日志会打印实际值）；
+#   字体镜像 4,653,106 B（4.44MiB），槽 6MiB → 余约 1.56MiB；
+#   cdrom 槽 0x1F0000（2,031,616 B = 1.9375MiB），电脑版工具镜像 537,100 B
+#   （exe 537,088 B + 12 B 头）→ 余约 1.43MiB。
+#
+# ---------- 构建时的体积检查（看到 "1/2 app partitions are too small" 别慌） ----------
+# IDF 的 check_sizes 把**当前构建的 app 镜像**与分区表里**所有** app 分区逐一比较：
+#   · 全部都装不下 → 构建**直接报错**（Exit 1）；
+#   · 只有一部分装不下 → 只打 Warning，构建继续。
+# 本布局两个槽都是 4MB，播放器与里世界固件都能装进两个槽，正常情况下不会再出现这条 Warning。
+#
+# ---------- font 分区（NPF1 全字库，2026-11 起） ----------
+# 分区里是 spiffs/system.npf（Droid Sans Fallback 的 24px 全字库预烘焙镜像，
+# 34,461 个码位 ≈ 4.44MiB），必须从分区偏移 0 开始（运行时按绝对偏移 mmap）。
+# 由 main/core/fonts/font_npf.c 做一次 esp_partition_mmap + 填指针，字形位图与
+# glyph_dsc 始终留在 Flash，只占 MMU 页、不占 RAM（详见 ideas_and_exps/NPF_FONT.md）。
+# 裸分区而非文件系统的原因见下方 2026-10 记录（SPIFFS 要多花 0.4~0.8MiB 且要挂载）。
+# 代价：分区里放不了第二个文件；读写直接走 mmap，不需要 lv_fs 驱动。
+#
+# ---------- 字体怎么刷进来（2026-10-25 起改为**手动**） ----------
+# 分区表只**保留位置**，构建系统不参与字体烧录（此前由 main/CMakeLists.txt 的
+# font-flash 目标代劳，该目标已移除）。刷字体就用**装固件时手边的 esptool**，一条命令：
+#   esptool.exe --chip esp32s31 --port COMx write_flash 0x600000 spiffs/system.npf
+# 完整刷入文档（何时必须刷、怎么校验、出错表现、换字体流程）：ideas_and_exps/FONT_FLASH.md
+# ⚠ 普通 `idfc flash` **不含字体**（有意为之：字体 4.44MiB，每轮多烧 30~40 秒不值）；
+#   整片全量固件（tools/make_full_firmware.py）含字体。
+# ⚠ 换字体/改字号前先确认镜像仍在 6MiB 以内；超了就调大 font 并等量缩小 ota_0
+#   或把 font 往后挪（nvs/phy_init 不要动）。
+#
+# ---------- 分区重排记录（七次边界调整，别再踩第八遍） ----------
+# 2026-10 第一次（字体 TTF 化）：factory 6M、pldata @0x610000，从 factory 割 2MiB 给 font
+#   （font 8M @0x800000、factory 3.9375M、pldata @0x400000）。
+# 2026-10 第二次：font 8M→4M、factory 3.9375M→7.9375M，pldata 挪到最尾部 0xC00000。
+# 2026-11 第三次（NPF1 位图全字库）：font 4M→6M、起始 0x800000→0x600000，
+#   factory 7.9375M→5.9375M；pldata 不动。
+# 2026-11 第四次（双固件）：factory 5.9375M→3M，新增 ota_0（2.5M @0x310000）与
+#   otadata（8KB @0x590000）；font / pldata / nvs 不动。
+# 2026-11 第五次（WiFi对时 → 里世界）：边界一律不动，只改 ota_0 的内容。
+# 2026-11 第六次：删除 pldata，4MB 全部让给里世界固件：
+#     · factory 3M → 0x5EE000（5.93MB），吃满到 otadata 之前；
+#     · otadata 0x590000 → 0x5FE000（仍在 factory 与 font 之间）；
+#     · font **原地不动**（0x600000 6M）→ 不需要重刷字体；
+#     · ota_0 0x310000(2.5M) → 0xC00000(4M)（原 pldata 的位置）。
+# 2026-11-17 第七次（**本次**）：
+#     · 删除 otadata（8KB）：启动选择完全走 RTC 字节（见上）；
+#     · factory 0x5EE000(5.93MB) → 0x10000 + 0x400000(4MB)，释放 1.93MB；
+#     · 新增 cdrom @0x410000，0x1F0000（1.9375MiB，含原 otadata 的 8KB）；
+#     · font(0x600000 6M) 与 ota_0(0xC00000 4M) **原地不动** → 字体与里世界固件都
+#       不需要重刷；但分区表变了，**必须重刷分区表 + 播放器**。
+#     · 影响面：`idfc flash` 的 app 落点仍是 0x10000；`idfc flash` 不再写
+#       ota_data_initial.bin；播放器镜像必须 ≤4MB（当前 release 2.96MB）。
+# Note: if you have increased the bootloader size, make sure to update the offsets to avoid overlap
+nvs,      data, nvs,     0x9000,   0x6000,
+phy_init, data, phy,     0xF000,   0x1000,
+factory,  app,  factory, 0x10000,  0x400000,
+cdrom,    data, 0x42,    0x410000, 0x1F0000,
+font,     data, 0x41,    0x600000, 6M,
+# ---------- coredump 诊断分区（2026-11 临时占用原 ota_0 位置） ----------
+# 2026-11-24 起 ota_0 不再使用（唯一固件在 factory）。为了诊断里世界
+# 「USB 声卡」崩溃（USB 与串口不能同时用，panic 日志抓不到），临时把
+# ota_0 的起始位置改成 **coredump** 分区（1MB），配合
+#   CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+# 崩溃后可用 idf.py coredump / esp-coredump 解析（见 INNER_WORLD_DAC.md）。
+# 诊断结束后可把这一行改回 `ota_0, app, ota_0, 0xC00000, 4M,`（剩 3MB 未分配）。
+coredump, data, coredump, 0xC00000, 1M,

@@ -1,0 +1,83 @@
+<!-- SPDX-FileCopyrightText: 2026 ZYFDroid -->
+<!-- SPDX-License-Identifier: Unlicense -->
+
+<UserControl x:Class="NightPlayerInstaller.Views.ConfirmPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Background="{StaticResource SurfaceBrush}" Margin="20,14,20,0">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <TextBlock Style="{StaticResource PageTitleText}" Text="{Binding ConfirmTitle}"
+                   HorizontalAlignment="Center" />
+
+        <StackPanel Grid.Row="1" Margin="8,24,8,0" VerticalAlignment="Top">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="72" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <TextBlock Grid.Row="0" Style="{StaticResource InfoLabelText}" Text="端口信息：" />
+                <TextBlock Grid.Row="0" Grid.Column="1" Style="{StaticResource InfoValueText}"
+                           Text="{Binding PortText}" />
+
+                <TextBlock Grid.Row="1" Style="{StaticResource InfoLabelText}" Text="USB路径：" />
+                <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource InfoValueText}"
+                           Text="{Binding UsbPathText}" TextWrapping="Wrap" MaxWidth="520"
+                           HorizontalAlignment="Left" />
+
+                <TextBlock Grid.Row="2" Style="{StaticResource InfoLabelText}" Text="芯片类型：" />
+                <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal">
+                    <TextBlock Style="{StaticResource InfoValueText}" Text="{Binding ChipText}"
+                               VerticalAlignment="Center" />
+                    <Border Width="14" Height="14" CornerRadius="2" Background="{StaticResource SuccessBrush}"
+                            Margin="7,0,0,0" VerticalAlignment="Center"
+                            Visibility="{Binding ChipText, Converter={StaticResource NonEmptyToVis}}">
+                        <TextBlock Text="✓" Foreground="White" FontSize="10" FontWeight="Bold"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </StackPanel>
+            </Grid>
+
+            <StackPanel Margin="0,30,0,0">
+                <!-- 三个勾选框顺序：先确认「插的是这台设备」，再确认风险，最后是可选的数据清空。
+                     前两个都勾上「开始刷入」才可用（见 MainViewModel.CanStartInstall）。 -->
+                <CheckBox Style="{StaticResource AppCheckBox}" IsChecked="{Binding AckDevice, Mode=TwoWay}"
+                          Content="{Binding AckDeviceText}" />
+                <CheckBox Style="{StaticResource AppCheckBox}" IsChecked="{Binding AckDanger, Mode=TwoWay}"
+                          Margin="0,12,0,0" Content="{Binding AckSettingsText}" />
+                <CheckBox Style="{StaticResource AppCheckBox}" IsChecked="{Binding EraseNvs, Mode=TwoWay}"
+                          Margin="0,12,0,0" Content="{Binding EraseNvsText}" />
+            </StackPanel>
+
+            <TextBlock Style="{StaticResource CaptionText}" Margin="0,20,0,0"
+                       Text="{Binding InstallPlanText}" TextWrapping="Wrap" />
+            <TextBlock Style="{StaticResource CaptionText}" Foreground="{StaticResource DangerBrush}"
+                       Margin="0,4,0,0" Text="{Binding ConfirmErrorText}" TextWrapping="Wrap"
+                       Visibility="{Binding ConfirmErrorText, Converter={StaticResource NonEmptyToVis}}" />
+        </StackPanel>
+
+        <Grid Grid.Row="2" Margin="0,0,0,16">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Border Height="1" Background="{StaticResource BorderBrush}" />
+            <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+                <Button Style="{StaticResource SecondaryButton}" Content="上一步" Margin="0,0,8,0"
+                        Click="OnBack" />
+                <Button Style="{StaticResource PrimaryButton}" Content="开始刷入"
+                        IsEnabled="{Binding CanStartInstall}" Click="OnStart" />
+            </StackPanel>
+        </Grid>
+    </Grid>
+</UserControl>

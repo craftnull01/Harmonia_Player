@@ -1,0 +1,76 @@
+{
+  "ProjectName": "Harmonia_Player",
+  "BaseConfig": "sdkconfig.defaults",
+  "OutputDir": "build/{variant}",
+  "BuildVariants": [
+    {
+      "Name": "debug",
+      "ConfigFile": "sdkconfig.defaults.debug",
+      "Description": "开发调试用：性能监视器、LVGL FPS 计数与 LVGL 日志全开，内存快照（MEM_TRACE）也开。"
+    },
+    {
+      "Name": "release",
+      "ConfigFile": "sdkconfig.defaults.release",
+      "Description": "正式发布/日常使用：关闭性能监视器、FPS 计数、调试日志与内存快照。"
+    }
+  ],
+  "DefaultBuildVariant": "debug",
+  "QuickConfigs": [
+    {
+      "Name": "BOOT_TO_INNER",
+      "Description": "【调试】本次启动直接进「更多功能」（里世界）分支：在 app_main 的世界分派处生效，无视 RTC 请求位、不写 RTC、不重启（所以没有多余的一次重启与 2 秒等待）。用于只迭代里世界界面/功能。由 idfc build -qc BOOT_TO_INNER 临时启用，不走 Kconfig、不触发 reconfigure，验证完再普通 build 一次即可恢复。"
+    },
+    {
+      "Name": "SYNC_BOOT_NOW",
+      "Description": "【救砖】表世界开机在 RTC 初始化后立刻切到里世界并重启（不进音频/封面初始化），用于跳出播放器崩溃循环。由 idfc build -qc SYNC_BOOT_NOW 临时启用；刷回普通 build 即恢复。"
+    },
+    {
+      "Name": "INNER_USB_AUTOSTART",
+      "Description": "【调试】里世界开机后自动进入 USB 传歌模式（验证 USB MSC 栈用，没有触摸输入时也能跑）。由 idfc build -qc INNER_USB_AUTOSTART 临时启用。"
+    },
+    {
+      "Name": "FORCE_RESCAN",
+      "Description": "【调试】表世界开机强制重扫曲库（忽略卡上缓存，用来验证\"扫描 → 写 SD 缓存文件\"整条路径，不需要点设置菜单）。由 idfc build -qc FORCE_RESCAN 临时启用，验证完普通 build 一次即可恢复。"
+    },
+    {
+      "Name": "MONKEY_TEST",
+      "Description": "【调试】开机后自动跑 monkey test：3 轮 左滑(左→右，进歌曲列表)→右滑(右→左，回正在播放)→下拉通知栏→上推收回，用虚拟 indev 注入触摸。用于 UI 压力测试与崩溃复现（默认关）。由 idfc build -qc MONKEY_TEST 临时启用。"
+    },
+    {
+      "Name": "AUTO_SKIP",
+      "Description": "【调试】每 4 秒自动切下一首并打印 PSRAM/内部 RAM/DMA 空闲量（切完再打，相邻两行差值 = 单曲净泄漏）。用于排查按曲内存泄漏（如 2026-11-24 定位的 task_psram WithCaps 泄漏：每首歌漏 80KB PSRAM + ~112B 内部 RAM）。由 idfc build -qc AUTO_SKIP 临时启用。"
+    },
+    {
+      "Name": "USB_TRACE",
+      "Description": "【调试】把 USB 设备栈的关键事件（安装/挂载/卸载/SET_INTERFACE/类控制请求/首块 PCM）记进 RTC 不初始化内存，下次开机由 usb_trace_dump() 打到串口。专门用于「USB 声卡模式串口被抢走、枚举期日志看不到」的排查（见 core/system/usb_trace.h）。由 idfc build -qc USB_TRACE 临时启用。"
+    },
+    {
+      "Name": "POWER_OFF_ANY",
+      "Description": "【调查：息屏关机死锁】忽略充电状态：上键长按一律 PMU 真断电（不再重启进充电界面），息屏未播放超时也不再因 VBUS 在位而跳过，且插着 USB 也按普通开机进播放器（不进充电界面）。用于设备插着 USB 串口时复现『息屏 → 自动关机』。由 idfc build -qc POWER_OFF_ANY 临时启用，调查完普通 build 一次恢复。"
+    },
+    {
+      "Name": "FAST_PAUSE_OFF",
+      "Description": "【调查：息屏关机死锁】把「息屏且不在播放」自动关机从 CONFIG_PAUSE_AUTO_SHUTDOWN_MIN（默认 10 分钟）临时改成 60 秒，缩短复现等待。由 idfc build -qc FAST_PAUSE_OFF 临时启用。"
+    },
+    {
+      "Name": "BOOT_QUIET",
+      "Description": "【测量】app_main 一开始就把日志级别压到 WARN，量化 115200 串口 INFO 日志本身占掉的开机时间（开机路径上约 80~100 条、每条 4~6ms）。配合 BOOT_TRACE 使用；只在测量时开。"
+    },
+    {
+      "Name": "BOOT_FAST",
+      "Description": "【实验】开机并行化 + 显示提前上电：①display_power_on() 提前拉高 VCI_EN，把 130ms 纯等待与 NVS/字体准备重叠；②字体/默认封面移到 display_init 之前；③battery/boot_reason/rtc 交给 Core1 后台任务；④SD 挂载+pldata 交给 Core1 后台任务（与音频/蓝牙初始化重叠）；⑤首次封面加载推迟到主界面首帧之后。用于量化『并行处理 + 延迟加载』的收益（见 ideas_and_exps/BOOT_TIME_OPTIMIZATION.md）。默认关闭。"
+    },
+    {
+      "Name": "BOOT_TRACE",
+      "Description": "【测量】开机时间线探针：在 app_main / 配置 / 显示 / LVGL / 字体 / 开机封面 / 触摸 / PMU / 音频 / 蓝牙 / SD / pldata / 曲库探测 / 主界面各阶段打一条 BOOTT 日志（微秒级时间戳 + 阶段差），并在 App started 处汇总 reset→splash、splash→main、total。用于量化开机优化收益。由 idfc build -qc BOOT_TRACE 临时启用。"
+    },
+    {
+      "Name": "BOOT_TRACE_PROBE",
+      "Description": "【测量】不管「设置 → 重新扫描 → 自动重扫」开关，都走一遍曲库指纹探测（只量耗时，不改缓存、不触发扫描）。用于测『自动重扫开启』时开机多花的 1~2 秒。由 idfc build -qc BOOT_TRACE BOOT_TRACE_PROBE 临时启用。"
+    },
+    {
+      "Name": "POWER_TRACE",
+      "Description": "【调查：息屏关机死锁】每 2 秒打一行 PWR 状态（screen_off / shutting_down / LVGL 互斥量计数 / deep_worker 忙 / 各任务状态），并在 LVGL suspend/resume 前后打印互斥量计数。0 = 锁被持有；用来判断死锁发生在哪一步。由 idfc build -qc POWER_TRACE 临时启用。"
+    }
+  ]
+}
