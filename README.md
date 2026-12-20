@@ -1,7 +1,7 @@
 # Harmonia Player
 
 面向 **FakePodNano Pro（ESP32‑S31 + CS43131）** 的开源音乐播放器固件。
-[![Uploading image.png…]()](https://github.com/osptek/devkit-fake_pod_nano_pro/raw/main/docs/images/banner.png)
+![image](https://github.com/craftnull01/Harmonia_Player/blob/main/img/banner.png)
 
 
 ESP-IDF 6.1 · ESP32‑S31 · 460×460 AMOLED · CS43131 · 版本 `2.0.4.8`
