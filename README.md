@@ -5,7 +5,6 @@
 ESP-IDF 6.1 · ESP32‑S31 · 460×460 AMOLED · CS43131 · 版本 `2.0.4.8`
 
 > ⚠ 仅适用于 **FakePodNano Pro（ESP32‑S31 + CS43131 版）**，460×460 AMOLED 触摸屏、上下双物理按键、TF 卡槽、16MB Flash。
-> 不适用于初代 **FakePodNano（ESP32‑S3）**，也不适用于 **PCM5102** 音频芯片版本。
 
 ---
 
@@ -271,10 +270,6 @@ esptool --chip esp32s31 -p COMx write-flash 0x600000 spiffs/system.npf
 - 第三方组件（解码库、LVGL、ESP-IDF 等）保留各自许可。
 
 详见 [`LICENSING.md`](LICENSING.md)、[`LICENSE`](LICENSE)、[`LICENSES/Unlicense.txt`](LICENSES/Unlicense.txt)；逐文件声明见 [`REUSE.toml`](REUSE.toml)。
-
-## 致谢
-
-感谢 NightPlayer / FakePodNano 生态上游与 ZYFDroid 的开源工作，以及 ESP-IDF、LVGL、minimp3、dr_flac、Tremor / libogg、Helix AAC、ESP Audio Codec、TinyUSB、esp-dsp 等所有开源组件和字体素材的作者。
 
 ---
 
