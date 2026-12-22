@@ -115,7 +115,6 @@ set(MAIN_SRCS_PLAYER
     "ui/bt_settings.c"
     "ui/bt_quick_panel.c"
     "ui/boot_flow.c"
-    "ui/boot_guide.c"              # 首次开机「快速入门说明」（开机流程的一屏，确认后才进主界面）
     "ui/clock_display.c"
     "ui/clock_text.c"
     "ui/dir_list.c"

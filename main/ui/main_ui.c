@@ -105,13 +105,15 @@ static const char *TAG = "harmonia_ui";
 #define LIB_ALPHA_W           36
 #define LIB_ALPHA_H           (HH - LIB_ALPHA_Y - 4)
 #define LIB_ALPHA_MAX         18
-/* 底部波形与播放控制：底栏上移 16px（约为原 76px 高度的 20%），画布与热区同步。 */
+/* 底部波形与播放控制：底栏在上一版上移 16px 后再上移 8px（约 10%），画布与热区同步。 */
 #define WAVE_AREA_X           12
-#define WAVE_AREA_Y           308
+#define WAVE_AREA_Y           304
 #define WAVE_AREA_W           440
 #define WAVE_AREA_H           32
-#define WAVE_AXIS_Y           324
-#define PLAY_BAR_Y            368
+#define WAVE_AXIS_Y           320
+#define PLAY_BAR_Y            360
+/* 播放控制簇扩展到 x=344；右侧留给音量读数，二者之间保留竖线。 */
+#define PLAY_VOL_DIVIDER_X    344
 /*
  * 边缘抽屉：位移与松手判定统一按 460px 行程；跟手时抽屉原点按 1:1 跟随。
  * 正向打开沿用 130px 提交阈值；已展开后的反向推回按参考参数：
@@ -162,8 +164,6 @@ static lv_obj_t *s_lbl_title;
 static lv_obj_t *s_lbl_track;
 static lv_obj_t *s_lbl_side_main;
 static lv_obj_t *s_lbl_side_sub;
-static lv_obj_t *s_lbl_rate_filter;
-static lv_obj_t *s_lbl_rate_gain;
 static lv_obj_t *s_lbl_vol_big;
 static lv_obj_t *s_lbl_play_icon;
 static lv_obj_t *s_lbl_time_cur;
@@ -254,21 +254,25 @@ static int32_t s_lib_thumb_y;
 static int32_t s_lib_scroll_grab_y;
 static bool s_lib_scroll_dragging;
 
-/* 全屏歌词 */
+/* 全屏歌词：不保留顶部歌名栏，整屏作为 424×460 的滚动视口。 */
 #define LYR_ROWS 11
-#define LYR_LINE_H 34
 #define LYR_CENTER_ROW (LYR_ROWS / 2)
 #define LYR_VIEW_X 16
-#define LYR_VIEW_Y 56
+#define LYR_VIEW_Y 0
 #define LYR_VIEW_W 424
-#define LYR_VIEW_H 340
-#define LYR_CENTER_OFFSET ((LYR_VIEW_H - LYR_LINE_H) / 2)
+#define LYR_VIEW_H HH
+#define LYR_CENTER_Y (LYR_VIEW_H / 2)
+#define LYR_ITEM_GAP 16
+#define LYR_WRAP_LINE_SPACE 3
+/* 歌词解析上限为每条原始行 2048 字节；合并双行再留 3 字节分隔符和结尾 NUL。 */
+#define LYR_TEXT_BUF_CAP (LYRICS_LINE_MAX_BYTES * 2 + 4)
 static lv_obj_t *s_lyr_row[LYR_ROWS];
-static lv_obj_t *s_lyr_header;
 static lv_obj_t *s_lyr_scroll;
 static lv_obj_t *s_lyr_message;
 static lv_obj_t *s_lyr_tick_l;
 static lv_obj_t *s_lyr_tick_r;
+/* 放 PSRAM：容纳最大双行歌词，避免把 4KB 临时缓冲压到 LVGL 任务栈上。 */
+static char *s_lyr_text_buf;
 static uint32_t s_lyr_last_gen = UINT32_MAX;
 static int32_t s_lyr_last_idx = -999;
 static int32_t s_lyr_last_state = -999;
@@ -457,7 +461,6 @@ static void overlay_clear_refs(void)
     for (int i = 0; i < LYR_ROWS; ++i) {
         s_lyr_row[i] = NULL;
     }
-    s_lyr_header = NULL;
     s_lyr_scroll = NULL;
     s_lyr_message = NULL;
     s_lyr_tick_l = NULL;
@@ -728,18 +731,6 @@ static const char *filter_short(uint8_t filter)
     }
 }
 
-static const char *output_gain_text(uint8_t profile)
-{
-    switch (profile) {
-    case 0: return "0.5V";
-    case 1: return "1.0V";
-    case 2: return "1.73V";
-    case 3: return "线路";
-    case 4: return "直通";
-    default: return "自动";
-    }
-}
-
 static const char *output_long_text(uint8_t profile)
 {
     switch (profile) {
@@ -927,8 +918,8 @@ static void canvas_draw_static(void)
     raw_rect(0, PLAY_BAR_Y, HW, 1, ink);
     raw_rect(96, 12, 1, 79, ink);
     raw_rect(384, 12, 1, 79, ink);
-    /* 底栏为更宽的播放控制区（x<228）与滤波/增益/音量读数（右侧）。 */
-    raw_rect(228, PLAY_BAR_Y, 1, HH - PLAY_BAR_Y, ink);
+    /* 底栏为扩展后的播放控制区（x<344）与右侧音量读数。 */
+    raw_rect(PLAY_VOL_DIVIDER_X, PLAY_BAR_Y, 1, HH - PLAY_BAR_Y, ink);
     memcpy(s_static_buf, s_canvas_buf, (size_t)HW * HH * sizeof(uint16_t));
 }
 
@@ -1143,28 +1134,26 @@ static void build_main_screen(lv_obj_t *scr)
     /* 03 频谱区只保留频段范围文字；右上角的段数说明随顶栏一起删掉。 */
     label_make(s_main, 236, 274, 206, "40 赫兹 - 16 千赫", f_body, HC_MUTED, false, LV_TEXT_ALIGN_RIGHT);
 
-    /* 04 波形与时间：波形上移到 308..340，给上移后的控制行留出呼吸空间。 */
-    s_lbl_time_cur = label_make(s_main, 18, 346, 100, "0:00", f_mono, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-    s_lbl_time_rem = label_make(s_main, 336, 346, 100, "-0:00", f_mono, HC_INK, false, LV_TEXT_ALIGN_RIGHT);
+    /* 04 波形与时间：波形区 304..335，计时 340..356，给再次上移的控制行留出间隔。 */
+    s_lbl_time_cur = label_make(s_main, 18, 340, 100, "0:00", f_mono, HC_INK, false, LV_TEXT_ALIGN_LEFT);
+    s_lbl_time_rem = label_make(s_main, 336, 340, 100, "-0:00", f_mono, HC_INK, false, LV_TEXT_ALIGN_RIGHT);
 
     /*
-     * 05 底栏上移 16px（约为 76px 底栏高度的 20%），播放列独占 x<228。
-     * 两侧图标 32px；中间 f_icon38(近似 48px 字形) 的可见面积约比两侧大 20%，
-     * 同时用更宽的命中区支撑主操作。所有热区与标签随整行一起移动。
+     * 05 底栏再上移 8px（约 10%），并删去滤波/增益文字，把播放控制区从
+     * x<228 扩到 x<344。两侧图标 32px，中间 f_icon38 约比两侧大 20%；
+     * 三个按钮以 172px 为中轴铺开，整块宽度用于命中与视觉留白。
      */
-    label_make(s_main, 8, 391, 60, LV_SYMBOL_PREV, f_icon32, HC_INK, false, LV_TEXT_ALIGN_CENTER);
-    s_lbl_play_icon = label_make(s_main, 80, 386, 70, LV_SYMBOL_PLAY, f_icon38, HC_INK, false, LV_TEXT_ALIGN_CENTER);
-    label_make(s_main, 162, 391, 60, LV_SYMBOL_NEXT, f_icon32, HC_INK, false, LV_TEXT_ALIGN_CENTER);
+    label_make(s_main, 12, 383, 72, LV_SYMBOL_PREV, f_icon32, HC_INK, false, LV_TEXT_ALIGN_CENTER);
+    s_lbl_play_icon = label_make(s_main, 137, 378, 70, LV_SYMBOL_PLAY, f_icon38, HC_INK, false, LV_TEXT_ALIGN_CENTER);
+    label_make(s_main, 260, 383, 72, LV_SYMBOL_NEXT, f_icon32, HC_INK, false, LV_TEXT_ALIGN_CENTER);
 
-    s_lbl_rate_filter = label_make(s_main, 238, 378, 116, "滤波 快/低延迟", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-    s_lbl_rate_gain = label_make(s_main, 238, 400, 116, "增益 1.0V", f_body, HC_NEAR_INK, false, LV_TEXT_ALIGN_LEFT);
-    label_make(s_main, 393, 438, 57, "音量 %", f_body, HC_MUTED, false, LV_TEXT_ALIGN_RIGHT);
+    label_make(s_main, 393, 430, 57, "音量 %", f_body, HC_MUTED, false, LV_TEXT_ALIGN_RIGHT);
 
-    s_lbl_vol_big = label_make(s_main, 352, 378, 98, "00", f_num, HC_INK, false, LV_TEXT_ALIGN_RIGHT);
+    s_lbl_vol_big = label_make(s_main, 352, 370, 98, "00", f_num, HC_INK, false, LV_TEXT_ALIGN_RIGHT);
 
-    hit_area(s_main, 4, 374, 68, 72, prev_cb, NULL);
-    hit_area(s_main, 72, 370, 86, 82, play_toggle_cb, NULL);
-    hit_area(s_main, 158, 374, 68, 72, next_cb, NULL);
+    hit_area(s_main, 0, 364, 96, 84, prev_cb, NULL);
+    hit_area(s_main, 96, 362, 152, 88, play_toggle_cb, NULL);
+    hit_area(s_main, 248, 364, 96, 84, next_cb, NULL);
 
     /* 波形触摸寻址热区：事件冒泡到根对象，保证从左侧边缘起手仍可拉出曲库。 */
     lv_obj_t *wave_hit = hit_area(s_main, WAVE_AREA_X, WAVE_AXIS_Y - 16, 436, 36, NULL, NULL);
@@ -1234,12 +1223,6 @@ static void main_refresh_texts(const rtc_time_t *rt, bool rtc_ok)
     } else {
         label_set_if_changed(s_lbl_fmt_sub, "--B --K");
     }
-
-    uint8_t profile = config_store_get_output_profile();
-    snprintf(buf, sizeof(buf), "滤波 %s", filter_short(config_store_get_dac_filter()));
-    label_set_if_changed(s_lbl_rate_filter, buf);
-    snprintf(buf, sizeof(buf), "增益 %s", output_gain_text(profile));
-    label_set_if_changed(s_lbl_rate_gain, buf);
 
     char vbuf[8];
     snprintf(vbuf, sizeof(vbuf), "%02u", (unsigned)volume_percent_now());
@@ -2427,49 +2410,6 @@ static void lyrics_scroll_anim_exec(void *var, int32_t v)
     }
 }
 
-/* 头部只显示“歌曲名 - 歌手”；目录名不是歌手，避免无元数据时误当作者。 */
-static void lyrics_header_update(void)
-{
-    if (s_lyr_header == NULL) {
-        return;
-    }
-    const char *name = s_status.title[0] ? s_status.title : s_status.song_name;
-    char title[160];
-    playlist_song_display_name(name, title, sizeof(title));
-    if (!s_status.has_song || title[0] == '\0') {
-        label_set_if_changed(s_lyr_header, "暂无曲目");
-        return;
-    }
-    char artist[160];
-    artist[0] = '\0';
-    const char *sub = s_status.subtitle;
-    if (sub[0] != '\0' && strcmp(sub, s_status.dir_name) != 0) {
-        const char *sep = strstr(sub, " - ");
-        size_t len = sep != NULL ? (size_t)(sep - sub) : strlen(sub);
-        if (len >= sizeof(artist)) {
-            len = sizeof(artist) - 1u;
-        }
-        memcpy(artist, sub, len);
-        artist[len] = '\0';
-    }
-    char header[360];
-    size_t title_len = strlen(title);
-    size_t artist_len = strlen(artist);
-    bool title_has_artist = artist_len > 0u && title_len > artist_len + 3u &&
-                            strcmp(title + title_len - artist_len, artist) == 0 &&
-                            strcmp(title + title_len - artist_len - 3u, " - ") == 0;
-    if (artist_len > 0u && !title_has_artist) {
-        snprintf(header, sizeof(header), "%s - %s", title, artist);
-    } else if (artist_len == 0u && strstr(title, " - ") == NULL) {
-        /* 没有歌曲元数据时，部分文件名本身就是“歌曲名 - 歌手”，不再重复拼未知歌手。 */
-        snprintf(header, sizeof(header), "%s - %s", title, "未知歌手");
-    } else {
-        /* 文件名/标题已经带有分隔符，保留原貌；避免出现“歌 - 歌手 - 未知歌手”。 */
-        snprintf(header, sizeof(header), "%s", title);
-    }
-    label_set_if_changed(s_lyr_header, header);
-}
-
 static void lyrics_show_message(const char *msg)
 {
     if (s_lyr_scroll != NULL) {
@@ -2491,11 +2431,18 @@ static void lyrics_show_message(const char *msg)
 }
 
 /*
- * 固定视口内只放 11 行；换行时重填窗口并让内容按 320ms ease-out 上/下滚。
- * 滚动目标由“当前行放在视口中心”算出，快速跳转会直接定位，避免长距离拖尾。
+ * 窗口内放 11 条歌词；每条按自身文本换行后的真实高度顺序排版，再令当前
+ * 歌词块的中心对齐屏幕中心。切到相邻歌词时仍以 320ms ease-out 滑动；
+ * 快速跳转/换歌直接定位，避免跨越多行时的长距离拖尾。
+ *
+ * 注意：缩放不参与 LVGL 排版，所以当前行使用较窄的排版宽度，放大 1.28 倍
+ * 后仍不超过视口。换行高度必须等布局刷新后再读，不能沿用旧的固定行高。
  */
 static void lyrics_render_window(const lyrics_t *lyr, int32_t cur, bool animate)
 {
+    if (s_lyr_scroll == NULL || s_lyr_text_buf == NULL) {
+        return;
+    }
     int32_t count = (int32_t)lyr->count;
     int32_t first = cur - LYR_CENTER_ROW;
     int32_t max_first = count > LYR_ROWS ? count - LYR_ROWS : 0;
@@ -2512,11 +2459,9 @@ static void lyrics_render_window(const lyrics_t *lyr, int32_t cur, bool animate)
         }
         int32_t li = first + j;
         if (li >= 0 && li < count) {
-            char linebuf[320];
-            lyrics_entry_text(lyr, &lyr->lines[li], linebuf, sizeof(linebuf));
-            label_set_if_changed(lbl, linebuf);
+            lyrics_entry_text(lyr, &lyr->lines[li], s_lyr_text_buf, LYR_TEXT_BUF_CAP);
+            label_set_if_changed(lbl, s_lyr_text_buf);
             lv_obj_remove_flag(lbl, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_set_y(lbl, j * LYR_LINE_H + 6);
             int d = abs((int)li - (int)cur);
             uint32_t color = HC_MUTED;
             uint16_t zoom = 225;
@@ -2531,7 +2476,7 @@ static void lyrics_render_window(const lyrics_t *lyr, int32_t cur, bool animate)
                 color = 0x8C8982u;
                 zoom = 240;
             }
-            /* 缩放发生在绘制阶段、不参与排版；先为放大行留出视口宽度，避免长句两侧被裁掉。 */
+            /* 当前行宽压缩到 324px，放大 1.28 倍后仍落在 424px 视口内。 */
             int32_t label_w = LYR_VIEW_W - 8;
             if (zoom > 256u) {
                 label_w = label_w * 256 / (int32_t)zoom;
@@ -2546,7 +2491,29 @@ static void lyrics_render_window(const lyrics_t *lyr, int32_t cur, bool animate)
         }
     }
 
-    int32_t target_y = LYR_CENTER_OFFSET - (cur - first) * LYR_LINE_H;
+    /* 文本/宽度变化只标了自身尺寸；先跑一次布局，读到的才是换行后的高度。 */
+    lv_obj_update_layout(s_lyr_scroll);
+    int32_t y = 0;
+    int32_t cur_top = 0;
+    int32_t cur_h = 0;
+    for (int j = 0; j < LYR_ROWS; ++j) {
+        lv_obj_t *lbl = s_lyr_row[j];
+        if (lbl == NULL || lv_obj_has_flag(lbl, LV_OBJ_FLAG_HIDDEN)) {
+            continue;
+        }
+        int32_t row_h = lv_obj_get_height(lbl);
+        lv_obj_set_y(lbl, y);
+        /* 单行与折成多行的歌词都围绕自身块中心缩放。 */
+        lv_obj_set_style_transform_pivot_y(lbl, row_h / 2, 0);
+        if (first + j == cur) {
+            cur_top = y;
+            cur_h = row_h;
+        }
+        y += row_h + LYR_ITEM_GAP;
+    }
+    int32_t total_h = y > LYR_ITEM_GAP ? y - LYR_ITEM_GAP : LYR_VIEW_H;
+    lv_obj_set_height(s_lyr_scroll, total_h);
+    int32_t target_y = LYR_CENTER_Y - (cur_top + cur_h / 2);
     lv_obj_remove_flag(s_lyr_scroll, LV_OBJ_FLAG_HIDDEN);
     if (s_lyr_message != NULL) {
         lv_obj_add_flag(s_lyr_message, LV_OBJ_FLAG_HIDDEN);
@@ -2557,27 +2524,26 @@ static void lyrics_render_window(const lyrics_t *lyr, int32_t cur, bool animate)
     if (s_lyr_tick_r != NULL) {
         lv_obj_remove_flag(s_lyr_tick_r, LV_OBJ_FLAG_HIDDEN);
     }
-    if (s_lyr_scroll != NULL) {
-        lv_anim_delete(s_lyr_scroll, lyrics_scroll_anim_exec);
-        lv_obj_set_y(s_lyr_scroll, target_y);
-        int32_t old_first = s_lyr_window_start;
-        int32_t old_count = (int32_t)s_lyr_window_count;
-        int32_t old_cur = s_lyr_last_idx;
-        bool can_slide = animate && old_first >= 0 && old_count > 0 &&
-                         old_cur >= 0 && cur >= old_first && cur < old_first + old_count &&
-                         cur != old_cur;
-        if (can_slide) {
-            int32_t from_y = target_y + (cur - old_cur) * LYR_LINE_H;
-            lv_obj_set_y(s_lyr_scroll, from_y);
-            lv_anim_t a;
-            lv_anim_init(&a);
-            lv_anim_set_var(&a, s_lyr_scroll);
-            lv_anim_set_exec_cb(&a, lyrics_scroll_anim_exec);
-            lv_anim_set_values(&a, from_y, target_y);
-            lv_anim_set_duration(&a, 320u);
-            lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
-            (void)lv_anim_start(&a);
-        }
+    lv_anim_delete(s_lyr_scroll, lyrics_scroll_anim_exec);
+    lv_obj_set_y(s_lyr_scroll, target_y);
+    int32_t old_first = s_lyr_window_start;
+    int32_t old_count = (int32_t)s_lyr_window_count;
+    int32_t old_cur = s_lyr_last_idx;
+    bool can_slide = animate && old_first >= 0 && old_count > 0 &&
+                     old_cur >= 0 && cur >= old_first && cur < old_first + old_count &&
+                     cur != old_cur;
+    if (can_slide) {
+        /* 相邻步进按当前歌词块的实际高度估算，换行后仍从相邻位置滑动。 */
+        int32_t from_y = target_y + (cur - old_cur) * (cur_h + LYR_ITEM_GAP);
+        lv_obj_set_y(s_lyr_scroll, from_y);
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, s_lyr_scroll);
+        lv_anim_set_exec_cb(&a, lyrics_scroll_anim_exec);
+        lv_anim_set_values(&a, from_y, target_y);
+        lv_anim_set_duration(&a, 320u);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+        (void)lv_anim_start(&a);
     }
     s_lyr_window_start = first;
     s_lyr_window_count = (uint32_t)(count < LYR_ROWS ? count : LYR_ROWS);
@@ -2588,10 +2554,6 @@ static void lyrics_update(void)
     if (s_page != PAGE_LYRICS || s_overlay == NULL || s_lyr_row[0] == NULL) {
         return;
     }
-    /* 歌词页也会自动切歌，头部跟着当前歌曲状态走；该接口只读快照。 */
-    player_controller_get_status(&s_status);
-    lyrics_header_update();
-
     uint32_t pos_ms = mp3_player_get_position_ms();
     /* 非递归互斥锁：先单独取状态，再持锁读当前歌词；锁内不可调用会再次取锁的 API。
        state 与加锁之间可能完成一次歌词切换，因此下面还要比较 last_state。 */
@@ -2645,10 +2607,8 @@ static void lyrics_open(void)
     lv_obj_add_event_cb(s_overlay, gesture_cb, LV_EVENT_ALL, NULL);
 
     const lv_font_t *f_body = harmonia_font_cjk();
-    s_lyr_header = label_make(s_overlay, 20, 14, HW - 40, "", f_body, HC_INK, true, LV_TEXT_ALIGN_CENTER);
-    hline(s_overlay, 0, 48, HW);
 
-    /* 视口固定并裁剪，内部内容容器上下平移，形成连续居中的滚动歌词。 */
+    /* 不再保留顶部歌曲信息；整屏视口裁切内部内容，滚动后上下自然滑出屏幕。 */
     lv_obj_t *clip = lv_obj_create(s_overlay);
     lv_obj_remove_style_all(clip);
     lv_obj_set_pos(clip, LYR_VIEW_X, LYR_VIEW_Y);
@@ -2657,24 +2617,24 @@ static void lyrics_open(void)
     lv_obj_remove_flag(clip, LV_OBJ_FLAG_CLICKABLE);
     s_lyr_scroll = lv_obj_create(clip);
     lv_obj_remove_style_all(s_lyr_scroll);
-    lv_obj_set_pos(s_lyr_scroll, 0, LYR_CENTER_OFFSET);
-    lv_obj_set_size(s_lyr_scroll, LYR_VIEW_W, LYR_ROWS * LYR_LINE_H);
+    lv_obj_set_pos(s_lyr_scroll, 0, LYR_CENTER_Y);
+    lv_obj_set_size(s_lyr_scroll, LYR_VIEW_W, LYR_VIEW_H);
     lv_obj_remove_flag(s_lyr_scroll, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(s_lyr_scroll, LV_OBJ_FLAG_CLICKABLE);
     for (int j = 0; j < LYR_ROWS; ++j) {
-        lv_obj_t *lbl = label_make(s_lyr_scroll, 4, j * LYR_LINE_H + 6, LYR_VIEW_W - 8, "", f_body,
+        lv_obj_t *lbl = label_make(s_lyr_scroll, 4, 0, LYR_VIEW_W - 8, "", f_body,
                                    HC_MID_GREY, false, LV_TEXT_ALIGN_CENTER);
-        /* 显式固定单行高度：只改 long_mode 而不限高时，长句会先换行再把固定行高挤乱。 */
-        lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
-        lv_obj_set_height(lbl, LYR_LINE_H - 8);
+        /* 长句按视口宽度换行；高度保持 LV_SIZE_CONTENT，由文本与行距自动决定。 */
+        lv_label_set_long_mode(lbl, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_line_space(lbl, LYR_WRAP_LINE_SPACE, 0);
         lv_obj_set_style_transform_pivot_x(lbl, (LYR_VIEW_W - 8) / 2, 0);
-        lv_obj_set_style_transform_pivot_y(lbl, 10, 0);
+        lv_obj_set_style_transform_pivot_y(lbl, 9, 0);
         s_lyr_row[j] = lbl;
     }
     /* 当前行两侧的小橙标，仅作视觉锚点；不属于进度条。 */
-    s_lyr_tick_l = deco_rect(s_overlay, 8, 222, 8, 3, HC_ORANGE, false);
-    s_lyr_tick_r = deco_rect(s_overlay, HW - 20, 222, 8, 3, HC_ORANGE, false);
-    s_lyr_message = label_make(s_overlay, LYR_VIEW_X, 218, LYR_VIEW_W, "", f_body, HC_MID_GREY, false,
+    s_lyr_tick_l = deco_rect(s_overlay, 8, LYR_CENTER_Y - 1, 8, 3, HC_ORANGE, false);
+    s_lyr_tick_r = deco_rect(s_overlay, HW - 20, LYR_CENTER_Y - 1, 8, 3, HC_ORANGE, false);
+    s_lyr_message = label_make(s_overlay, LYR_VIEW_X, LYR_CENTER_Y - 9, LYR_VIEW_W, "", f_body, HC_MID_GREY, false,
                                LV_TEXT_ALIGN_CENTER);
     lv_obj_add_flag(s_lyr_message, LV_OBJ_FLAG_HIDDEN);
     events_bubble_recursive(s_overlay);
@@ -3254,8 +3214,10 @@ void main_ui_create(void)
     const uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
     s_canvas_buf = heap_caps_aligned_alloc(64, bytes, caps);
     s_static_buf = heap_caps_aligned_alloc(64, bytes, caps);
-    if (s_canvas_buf == NULL || s_static_buf == NULL) {
-        ESP_LOGE(TAG, "harmonia canvas alloc failed (%u B x2)", (unsigned)bytes);
+    s_lyr_text_buf = heap_caps_malloc(LYR_TEXT_BUF_CAP, caps);
+    if (s_canvas_buf == NULL || s_static_buf == NULL || s_lyr_text_buf == NULL) {
+        ESP_LOGE(TAG, "harmonia canvas/text alloc failed (%u B x2 + %u B)",
+                 (unsigned)bytes, (unsigned)LYR_TEXT_BUF_CAP);
         if (s_canvas_buf != NULL) {
             heap_caps_free(s_canvas_buf);
             s_canvas_buf = NULL;
@@ -3263,6 +3225,10 @@ void main_ui_create(void)
         if (s_static_buf != NULL) {
             heap_caps_free(s_static_buf);
             s_static_buf = NULL;
+        }
+        if (s_lyr_text_buf != NULL) {
+            heap_caps_free(s_lyr_text_buf);
+            s_lyr_text_buf = NULL;
         }
         return;
     }

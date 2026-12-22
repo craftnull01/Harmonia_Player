@@ -31,7 +31,6 @@
 #include "freertos/task.h"
 #include "lvgl.h"
 #include "ui/app.h"
-#include "ui/boot_guide.h"
 #include "ui/toast.h"
 
 static const char *TAG = "boot_flow";
@@ -61,8 +60,6 @@ static const char *TAG = "boot_flow";
 static void boot_show_no_music(void);
 static void boot_show_scan_failed(void);
 static void boot_enter_normal(void);
-static void boot_enter_normal_impl(void);
-static void boot_guide_done_cb(bool never_show);
 static void boot_show_scanning(void);
 static void boot_progress_timer_cb(lv_timer_t *timer);
 static void boot_scan_task(void *arg);
@@ -103,7 +100,6 @@ typedef enum {
     BOOT_ST_NO_SD,        /* 未插入 SD 卡（停在此屏） */
     BOOT_ST_SCANNING,     /* 正在扫描（进度每 300ms 更新） */
     BOOT_ST_NO_MUSIC,     /* 扫描后无音乐（停在此屏） */
-    BOOT_ST_GUIDE,        /* 首次开机「快速入门说明」（确认后才进主界面/开始播放） */
     BOOT_ST_NORMAL,       /* 进入常规界面 */
     BOOT_ST_CHARGING,     /* 充电专用界面（插充电器开机；拔电即 PMU 关机） */
 } boot_state_t;
@@ -434,38 +430,10 @@ static void boot_show_scan_failed(void)
     lv_obj_align(hint2, LV_ALIGN_CENTER, 0, 100);
 }
 
-/* 6. 进入常规界面：首次开机先显示「快速入门说明」。
-   引导页是开机流程的一屏（不是主界面之上的弹窗）：用户点「关闭」或
-   「不再提示」之后才调用 boot_enter_normal_impl()，真正创建主界面并开始播放。
-   点过「不再提示」（NVS guideoff=1）的机器直接进主界面，行为与旧版一致。 */
-static void boot_enter_normal(void)
-{
-    if (!config_store_get_guide_off()) {
-        s_state = BOOT_ST_GUIDE;
-        ESP_LOGI(TAG, "show first-boot guide before main UI / playback");
-        boot_guide_show(boot_root_create(), boot_guide_done_cb);
-        return;
-    }
-    boot_enter_normal_impl();
-}
-
-/* 引导页按钮回调（LVGL 事件上下文，调用方已持锁）：
-   - 不再提示：先把 guideoff 写进 NVS，以后开机直接进主界面（本次无需重启）；
-   - 关闭：只关本次，不写 NVS。
-   然后统一走 boot_enter_normal_impl（删除整屏开机 UI → 加载播放列表并启动
-   播放控制器 → 创建应用主界面）。 */
-static void boot_guide_done_cb(bool never_show)
-{
-    if (never_show) {
-        config_store_set_guide_off(true);
-    }
-    boot_enter_normal_impl();
-}
-
-/* 真正的"进主界面"：删除开机 UI，加载播放列表/启动播放控制器，创建应用 UI。
+/* 6. 进入常规界面：删除开机 UI，加载播放列表/启动播放控制器，创建应用 UI。
    ⚠ player_controller_init() 会投递"播放第一首"命令（从这里才开始有声）；
-     它只在这一个函数里，所以引导页显示期间绝不会提前播放。 */
-static void boot_enter_normal_impl(void)
+     它只在这一个函数里，保证进入主界面之前不会提前播放。 */
+static void boot_enter_normal(void)
 {
     s_state = BOOT_ST_NORMAL;
 
