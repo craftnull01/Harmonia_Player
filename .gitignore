@@ -82,3 +82,6 @@ npm-debug.log*
 # 若将来在 related_project 下生成编译输出，已被上面 *.exe / bin / obj 规则覆盖。
 **/bin/
 **/obj/
+
+# ===== 本地说明文档（不入库）=====
+/字体说明.md
