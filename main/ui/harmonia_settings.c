@@ -217,7 +217,7 @@ void harmonia_theme_reload(void)
     hs_palette_apply();
 }
 
-static void hs_rect(lv_obj_t *p, int x, int y, int w, int h, uint32_t color)
+static lv_obj_t *hs_rect(lv_obj_t *p, int x, int y, int w, int h, uint32_t color)
 {
     lv_obj_t *o = lv_obj_create(p);
     lv_obj_remove_style_all(o);
@@ -228,6 +228,7 @@ static void hs_rect(lv_obj_t *p, int x, int y, int w, int h, uint32_t color)
     lv_obj_set_style_radius(o, 0, 0);
     lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    return o;
 }
 
 static lv_obj_t *hs_label(lv_obj_t *p, int x, int y, int w,
@@ -293,15 +294,16 @@ static void hs_rebuild(void);
 /* 顶栏 / 弹窗                                                                */
 /* ------------------------------------------------------------------------- */
 
-static void hs_header(const char *cn, const char *en)
+/* 子页统一顶栏。title_y / en_y 可按页面需要微调，其余页保持原基线。 */
+static void hs_header_at(const char *cn, const char *en, int title_y, int en_y)
 {
-    lv_obj_t *t = hs_label(s_parent, HS_COL_X, 7, 330, cn,
+    lv_obj_t *t = hs_label(s_parent, HS_COL_X, title_y, 330, cn,
                            harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_LEFT);
     /* 子页标题在 16px 点阵字上放大 30%，用变换缩放避免再增加一份字库。 */
     lv_obj_set_style_transform_zoom(t, 416, 0);
     lv_obj_set_style_transform_pivot_x(t, 0, 0);
     lv_obj_set_style_transform_pivot_y(t, 0, 0);
-    hs_label(s_parent, HS_COL_X + 1, 45, 320, en, &lv_font_montserrat_14,
+    hs_label(s_parent, HS_COL_X + 1, en_y, 320, en, &lv_font_montserrat_14,
              s_pal.muted, LV_TEXT_ALIGN_LEFT);
 
     lv_obj_t *back = hs_clickable_rect(s_parent, 400, 12, 46, 46, ACT_BACK_TO_ROOT, NULL);
@@ -320,6 +322,11 @@ static void hs_header(const char *cn, const char *en)
     lv_label_set_text(bl, "<");
 
     hs_rect(s_parent, 0, 78, HS_W, 2, s_pal.ink);
+}
+
+static void hs_header(const char *cn, const char *en)
+{
+    hs_header_at(cn, en, 7, 45);
 }
 
 static void hs_modal_close(void)
@@ -819,11 +826,9 @@ static void hs_show_option_list(hs_list_kind_t kind, const char *title)
         int y = 46 + i * 46;
         lv_obj_t *item = hs_clickable_rect(box, 10, y, w - 20, 44,
                                            ACT_LIST_ITEM + i, NULL);
-        char txt[64];
-        snprintf(txt, sizeof(txt), "%s%s", (i == cur) ? "当前 / " : "", hs_list_item(kind, i));
-        lv_obj_t *lbl = hs_label(item, 10, 11, w - 40, txt, harmonia_font_cjk(),
+        lv_obj_t *lbl = hs_label(item, 10, 11, w - 40, hs_list_item(kind, i), harmonia_font_cjk(),
                                  (i == cur) ? s_pal.orange : s_pal.ink, LV_TEXT_ALIGN_LEFT);
-        /* 选项同样采用 16px→24px（+50%）缩放；当前项用橙色和“当前 /”双重标识。 */
+        /* 选项同样采用 16px→24px（+50%）缩放；当前项只用橙色标识，不额外加文字。 */
         lv_obj_set_style_transform_zoom(lbl, 384, 0);
         lv_obj_set_style_transform_pivot_x(lbl, 0, 0);
         lv_obj_set_style_transform_pivot_y(lbl, 0, 0);
@@ -905,7 +910,8 @@ static void hs_toggle_row(int y, int h, const char *name, bool on, int action)
 
 static void hs_build_playback(void)
 {
-    hs_header("播放", "PLAYBACK");
+    /* 播放页标题行比其余子页更紧凑，并略向下移；实测字墨从 y=10..54 调到 16..56。 */
+    hs_header_at("播放", "PLAYBACK", 13, 47);
     char buf[32];
     hs_row_text(88, 54, "循环模式", hs_loop_name(config_store_get_loop_mode()), ACT_PLAY_LOOP);
     hs_row_text(142, 54, "播放模式", config_store_get_shuffle() ? "随机播放" : "顺序播放", ACT_PLAY_MODE);
@@ -1251,9 +1257,34 @@ static const char *const k_root_names[9] = {
     "播放", "音频输出", "蓝牙", "显示", "电源管理", "主题", "日期时间", "飞地", "关于"
 };
 
+/* 日期时间入口使用时钟图标：实心圆表盘 + 两根纸色粗指针，随主题反相。 */
+static void hs_root_clock_icon(lv_obj_t *hit)
+{
+    lv_obj_t *dial = lv_obj_create(hit);
+    lv_obj_remove_style_all(dial);
+    lv_obj_set_pos(dial, (153 - 34) / 2, 27);
+    lv_obj_set_size(dial, 34, 34);
+    lv_obj_set_style_bg_color(dial, hs_col(s_pal.ink), 0);
+    lv_obj_set_style_bg_opa(dial, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(dial, LV_RADIUS_CIRCLE, 0);
+    lv_obj_remove_flag(dial, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(dial, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *minute_hand = hs_rect(dial, 15, 5, 3, 12, s_pal.paper);
+    lv_obj_t *hour_hand = hs_rect(dial, 16, 15, 12, 3, s_pal.paper);
+    lv_obj_set_style_radius(minute_hand, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_radius(hour_hand, LV_RADIUS_CIRCLE, 0);
+}
+
 static void hs_build_root(void)
 {
-    /* 根页右上保留一个无文字的返回按钮，不恢复旧的大标题与“09项功能”。 */
+    /* 根页顶部只保留居中的“系统设置”和右上返回，不再显示旧版功能计数。 */
+    lv_obj_t *title = hs_label(s_parent, 0, 10, HS_W, "系统设置",
+                               harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_CENTER);
+    lv_obj_set_style_transform_zoom(title, 416, 0);
+    lv_obj_set_style_transform_pivot_x(title, HS_W / 2, 0);
+    lv_obj_set_style_transform_pivot_y(title, 0, 0);
+
     lv_obj_t *back = hs_clickable_rect(s_parent, 402, 10, 46, 38, ACT_ROOT_BACK, NULL);
     lv_obj_set_style_border_color(back, hs_col(s_pal.ink), 0);
     lv_obj_set_style_border_width(back, 2, 0);
@@ -1299,12 +1330,20 @@ static void hs_build_root(void)
         case 8: icon = LV_SYMBOL_LIST; break;
         default: break;
         }
-        /* 图标是旧 16px 字体的 200%：Montserrat 32，居中成第一行。 */
-        lv_obj_t *il = hs_label(hit, 0, 24, cell_w, icon, &lv_font_montserrat_32,
+        /* 图标与标签作为一组在格内垂直居中：图标中心 y=43.5、标签主体 y=83..106。 */
+        if (i == 6) {
+            hs_root_clock_icon(hit);
+        } else {
+            lv_obj_t *il = hs_label(hit, 0, 27, cell_w, icon, &lv_font_montserrat_32,
+                                    s_pal.ink, LV_TEXT_ALIGN_CENTER);
+            lv_obj_set_style_text_line_space(il, 0, 0);
+        }
+        lv_obj_t *nl = hs_label(hit, 0, 83, cell_w, k_root_names[i], harmonia_font_cjk(),
                                 s_pal.ink, LV_TEXT_ALIGN_CENTER);
-        lv_obj_set_style_text_line_space(il, 0, 0);
-        hs_label(hit, 0, 80, cell_w, k_root_names[i], harmonia_font_cjk(),
-                 s_pal.ink, LV_TEXT_ALIGN_CENTER);
+        /* 格内汉字放大到 150%，以自身中心为缩放轴，保持每列水平居中。 */
+        lv_obj_set_style_transform_zoom(nl, 384, 0);
+        lv_obj_set_style_transform_pivot_x(nl, cell_w / 2, 0);
+        lv_obj_set_style_transform_pivot_y(nl, 0, 0);
     }
 }
 
@@ -1522,7 +1561,14 @@ static void hs_action_cb(lv_event_t *e)
     case ACT_PLAY_SLEEP: hs_show_option_list(HS_LIST_SLEEP, "睡眠定时"); return;
 
     case ACT_AUDIO_OUTPUT: hs_show_option_list(HS_LIST_OUTPUT, "输出模式"); return;
-    case ACT_AUDIO_GAIN: hs_show_option_list(HS_LIST_HP_GAIN, "耳机增益"); return;
+    case ACT_AUDIO_GAIN:
+        if (config_store_get_output_profile() > 2u) {
+            /* 非耳机输出时增益不可调：不打开列表，只在屏幕下方居中提示。 */
+            ui_toast_show("需要输出为耳机");
+            return;
+        }
+        hs_show_option_list(HS_LIST_HP_GAIN, "耳机增益");
+        return;
     case ACT_AUDIO_SOUND: hs_show_option_list(HS_LIST_SOUND, "音效模式"); return;
     case ACT_AUDIO_FILTER: hs_show_option_list(HS_LIST_FILTER, "过采样滤波"); return;
     case ACT_AUDIO_UNLOCK:
