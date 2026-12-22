@@ -72,7 +72,7 @@ static const char *TAG = "harmonia_ui";
 #define WAVE_SEGS      24
 /* 中央频谱跟随 33ms 主定时器逐帧刷新；底部波形仍按 220ms 步进。 */
 #define WAVE_STEP_MS   220u
-/* 频谱有效区：局部 428×180，底边全屏 y=290；26 根柱与 7px 橙帽都在此区内。 */
+/* 频谱有效区：局部 428×180，底边全屏 y=272；26 根柱与 7px 橙帽都在此区内。 */
 #define SPEC_AREA_X      16
 #define SPEC_AREA_Y      94
 #define SPEC_AREA_W      428
@@ -105,15 +105,29 @@ static const char *TAG = "harmonia_ui";
 #define LIB_ALPHA_W           36
 #define LIB_ALPHA_H           (HH - LIB_ALPHA_Y - 4)
 #define LIB_ALPHA_MAX         18
-/* 底部波形与播放控制：底栏在上一版上移 16px 后再上移 8px（约 10%），画布与热区同步。 */
+/*
+ * 频谱脚注删除后，把分隔线、波形进度与时间整组上移 12px。原进度带
+ * （分隔线 y=298 到控制栏 y=360）高 62px，12px 约等于其高度的 20%；
+ * 波形与分隔线之间仍保留原来的 6px 间距。
+ */
+#define PROGRESS_SEP_Y        286
+/* 底部波形与播放控制：画布、标签与寻址热区使用同一组坐标。 */
 #define WAVE_AREA_X           12
-#define WAVE_AREA_Y           304
+#define WAVE_AREA_Y           292
 #define WAVE_AREA_W           440
 #define WAVE_AREA_H           32
-#define WAVE_AXIS_Y           320
+#define WAVE_AXIS_Y           308
 #define PLAY_BAR_Y            360
 /* 播放控制簇扩展到 x=344；右侧留给音量读数，二者之间保留竖线。 */
 #define PLAY_VOL_DIVIDER_X    344
+/*
+ * 三个播放按钮共用一个水平中轴，并由透明热区改为带墨黑实线边框的可点击
+ * 方框。两侧 70px、中央 84px（精确大 20%）；横向间距与左右留白均为
+ * 17/43px，纵向以 y=410 为中轴，方框都落在 y=360 的控制栏内。
+ */
+#define PLAY_BTN_CENTER_Y     410
+#define PLAY_BTN_SIDE         70
+#define PLAY_BTN_CENTER_SIDE  84
 /*
  * 边缘抽屉：位移与松手判定统一按 460px 行程；跟手时抽屉原点按 1:1 跟随。
  * 正向打开沿用 130px 提交阈值；已展开后的反向推回按参考参数：
@@ -163,7 +177,6 @@ static lv_obj_t *s_lbl_fmt_sub;
 static lv_obj_t *s_lbl_title;
 static lv_obj_t *s_lbl_track;
 static lv_obj_t *s_lbl_side_main;
-static lv_obj_t *s_lbl_side_sub;
 static lv_obj_t *s_lbl_vol_big;
 static lv_obj_t *s_lbl_play_icon;
 static lv_obj_t *s_lbl_time_cur;
@@ -376,6 +389,25 @@ static lv_obj_t *hit_area(lv_obj_t *parent, int x, int y, int w, int h,
     if (cb != NULL) {
         lv_obj_add_event_cb(o, cb, LV_EVENT_CLICKED, user_data);
     }
+    return o;
+}
+
+/* 播放控制按钮：透明底、方形墨黑实线框，整个方框都是可点击区域。 */
+static lv_obj_t *solid_square_button(lv_obj_t *parent, int x, int y, int side,
+                                     lv_event_cb_t cb)
+{
+    lv_obj_t *o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_size(o, side, side);
+    lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_radius(o, 0, 0);
+    lv_obj_set_style_border_width(o, 1, 0);
+    lv_obj_set_style_border_color(o, cc(HC_INK), 0);
+    lv_obj_set_style_border_opa(o, LV_OPA_COVER, 0);
+    lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(o, cb, LV_EVENT_CLICKED, NULL);
     return o;
 }
 
@@ -785,6 +817,19 @@ static void clock_date_text(const rtc_time_t *t, bool valid, char *buf, size_t s
              (unsigned)t->month, (unsigned)t->day, wd);
 }
 
+/* 控制中心专用：中文年月日与“星期X”，日期放在时间下方，不用短日期版式。 */
+static void clock_date_cn_text(const rtc_time_t *t, bool valid, char *buf, size_t size)
+{
+    static const char *const weekday[] = {"日", "一", "二", "三", "四", "五", "六"};
+    if (!valid) {
+        snprintf(buf, size, "----年--月--日 星期--");
+        return;
+    }
+    const char *wd = (t->weekday < 7u) ? weekday[t->weekday] : "-";
+    snprintf(buf, size, "%04u年%02u月%02u日 星期%s", (unsigned)t->year,
+             (unsigned)t->month, (unsigned)t->day, wd);
+}
+
 /* 读取电量并生成统一文案（无电池时显示 --%）。 */
 static void battery_text(char *buf, size_t size)
 {
@@ -798,31 +843,26 @@ static void battery_text(char *buf, size_t size)
     }
 }
 
+/* 主屏电量盘面与控制中心共用：只输出百分比，不附加状态或“电量”前缀。 */
+static void battery_percent_text(char *buf, size_t size)
+{
+    battery_info_t info;
+    if (battery_read_info(&info) == ESP_OK && info.available && info.percent != 0xFFu) {
+        snprintf(buf, size, "%u%%", (unsigned)info.percent);
+    } else {
+        snprintf(buf, size, "--%%");
+    }
+}
+
 /*
- * 主界面盘面专用电量快照：从同一次 PMU 读取生成大号百分比与简短状态。
- * 其它界面仍用 battery_text()，避免为一个控件重复读 I²C。
+ * 主界面电量：只刷新百分比。充电状态等提示不再占用盘面第二行，
+ * 其它界面仍使用 battery_text() 的完整文案。
  */
 static void main_refresh_battery_dial(void)
 {
-    battery_info_t info;
     char value[12];
-    const char *state = "未就绪";
-    if (battery_read_info(&info) == ESP_OK && info.available && info.percent != 0xFFu) {
-        snprintf(value, sizeof(value), "%u%%", (unsigned)info.percent);
-        if (info.charge_stage == AXP2101_CHG_DONE) {
-            state = "已充满";
-        } else if (info.charging || info.vbus_present) {
-            state = "充电中";
-        } else if (info.current_dir == AXP2101_CURRENT_DISCHARGING) {
-            state = "放电中";
-        } else {
-            state = "待机中";
-        }
-    } else {
-        snprintf(value, sizeof(value), "--%%");
-    }
+    battery_percent_text(value, sizeof(value));
     label_set_if_changed(s_lbl_side_main, value);
-    label_set_if_changed(s_lbl_side_sub, state);
 }
 
 static uint8_t volume_percent_now(void)
@@ -912,19 +952,19 @@ static void canvas_draw_static(void)
 {
     raw_fill(HC565(HC_PAPER));
     const uint16_t ink = HC565(HC_INK);
-    /* 顶栏已移除：元数据区直接贴近上缘，保留两条分隔线的三栏结构。 */
+    /* 顶栏已移除：三栏从 y=8 的左上角小标题开始，竖线随标题顶边对齐。 */
     raw_rect(0, 90, HW, 1, ink);
-    raw_rect(0, 298, HW, 1, ink);
+    raw_rect(0, PROGRESS_SEP_Y, HW, 1, ink);
     raw_rect(0, PLAY_BAR_Y, HW, 1, ink);
-    raw_rect(96, 12, 1, 79, ink);
-    raw_rect(384, 12, 1, 79, ink);
+    raw_rect(96, 8, 1, 83, ink);
+    raw_rect(384, 8, 1, 83, ink);
     /* 底栏为扩展后的播放控制区（x<344）与右侧音量读数。 */
     raw_rect(PLAY_VOL_DIVIDER_X, PLAY_BAR_Y, 1, HH - PLAY_BAR_Y, ink);
     memcpy(s_static_buf, s_canvas_buf, (size_t)HW * HH * sizeof(uint16_t));
 }
 
 /*
- * 26 根黑柱 + 7px 信号橙峰值帽。底边 y=290，最大柱高 162（4+158）；
+ * 26 根黑柱 + 7px 信号橙峰值帽。底边 y=272，最大柱高 162（4+158）；
  * 柱高以 Q4 向下取整到像素，只有像素结果变化才重绘。峰值帽有独立的重力下落
  * 速度，黑柱回落时它先悬停、再加速追赶，但不低于当前柱顶。
  */
@@ -1113,47 +1153,53 @@ static void build_main_screen(lv_obj_t *scr)
 
     /*
      * 02 三栏歌曲信息：格式 / 歌曲（标题 + TRACK）/ 电量。
-     * 顶部状态栏和原“输出”“盘面”信息不再占用独立行，标题区因此从 184px
-     * 扩到 268px；超长标题用循环滚动完整展示，TRACK 与标题互不覆盖。
+     * 三栏的小标题统一贴各自区域左上角，其余数据在标题下方纵向排齐；
+     * 电量只保留百分比，不再显示“已充满/放电中”等状态提示。
      */
-    s_lbl_fmt_main = label_make(s_main, 10, 15, 80, "---", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-    s_lbl_fmt_sub = label_make(s_main, 10, 39, 82, "--B --K", f_micro, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-    label_make(s_main, 30, 68, 60, "格式", f_body, HC_MUTED, false, LV_TEXT_ALIGN_RIGHT);
+    label_make(s_main, 10, 8, 80, "格式", f_body, HC_MUTED, false, LV_TEXT_ALIGN_LEFT);
+    label_make(s_main, 106, 8, 268, "标题", f_body, HC_MUTED, false, LV_TEXT_ALIGN_LEFT);
+    label_make(s_main, 390, 8, 68, "电量", f_body, HC_MUTED, false, LV_TEXT_ALIGN_LEFT);
 
-    s_lbl_title = label_make(s_main, 106, 14, 268, "暂无曲目", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
+    s_lbl_fmt_main = label_make(s_main, 10, 32, 80, "---", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
+    s_lbl_fmt_sub = label_make(s_main, 10, 55, 82, "--B --K", f_micro, HC_INK, false, LV_TEXT_ALIGN_LEFT);
+    s_lbl_title = label_make(s_main, 106, 32, 268, "暂无曲目", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
     lv_label_set_long_mode(s_lbl_title, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_style_anim_duration(s_lbl_title, 5200, 0);
-    s_lbl_track = label_make(s_main, 106, 40, 268, "TRACK -- / --", f_mono, HC_NEAR_INK, false, LV_TEXT_ALIGN_LEFT);
-    label_make(s_main, 310, 68, 64, "标题", f_body, HC_MUTED, false, LV_TEXT_ALIGN_RIGHT);
+    s_lbl_track = label_make(s_main, 106, 55, 268, "TRACK -- / --", f_mono, HC_NEAR_INK, false, LV_TEXT_ALIGN_LEFT);
+    s_lbl_side_main = label_make(s_main, 390, 32, 68, "--%", &lv_font_montserrat_24, HC_INK, false, LV_TEXT_ALIGN_LEFT);
 
-    /* 原右侧“输出”位置改作电量盘面；数值优先、状态与标题说明保留二级层次。 */
-    s_lbl_side_main = label_make(s_main, 384, 10, 70, "--%", &lv_font_montserrat_24, HC_INK, false, LV_TEXT_ALIGN_RIGHT);
-    s_lbl_side_sub = label_make(s_main, 384, 40, 70, "未就绪", f_body, HC_NEAR_INK, false, LV_TEXT_ALIGN_RIGHT);
-    label_make(s_main, 410, 68, 44, "电量", f_body, HC_MUTED, false, LV_TEXT_ALIGN_RIGHT);
+    /* 03 频谱区不再显示右下角的频段范围文字，仅保留动态柱状图。 */
 
-    /* 03 频谱区只保留频段范围文字；右上角的段数说明随顶栏一起删掉。 */
-    label_make(s_main, 236, 274, 206, "40 赫兹 - 16 千赫", f_body, HC_MUTED, false, LV_TEXT_ALIGN_RIGHT);
-
-    /* 04 波形与时间：波形区 304..335，计时 340..356，给再次上移的控制行留出间隔。 */
-    s_lbl_time_cur = label_make(s_main, 18, 340, 100, "0:00", f_mono, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-    s_lbl_time_rem = label_make(s_main, 336, 340, 100, "-0:00", f_mono, HC_INK, false, LV_TEXT_ALIGN_RIGHT);
+    /* 04 进度分隔线、波形与时间整组上移 12px；时间在控制栏上方留 16px。 */
+    s_lbl_time_cur = label_make(s_main, 18, 328, 100, "0:00", f_mono, HC_INK, false, LV_TEXT_ALIGN_LEFT);
+    s_lbl_time_rem = label_make(s_main, 336, 328, 100, "-0:00", f_mono, HC_INK, false, LV_TEXT_ALIGN_RIGHT);
 
     /*
-     * 05 底栏再上移 8px（约 10%），并删去滤波/增益文字，把播放控制区从
-     * x<228 扩到 x<344。两侧图标 32px，中间 f_icon38 约比两侧大 20%；
-     * 三个按钮以 172px 为中轴铺开，整块宽度用于命中与视觉留白。
+     * 05 播放控制行的三个图标以同一中轴居中；两侧 70px、中央 84px 的
+     * 实线方块既是可见的点击区域，也是实际 LVGL 对象，不再是透明热区。
      */
-    label_make(s_main, 12, 383, 72, LV_SYMBOL_PREV, f_icon32, HC_INK, false, LV_TEXT_ALIGN_CENTER);
-    s_lbl_play_icon = label_make(s_main, 137, 378, 70, LV_SYMBOL_PLAY, f_icon38, HC_INK, false, LV_TEXT_ALIGN_CENTER);
-    label_make(s_main, 260, 383, 72, LV_SYMBOL_NEXT, f_icon32, HC_INK, false, LV_TEXT_ALIGN_CENTER);
+    lv_obj_t *prev_btn = solid_square_button(
+        s_main, 17, PLAY_BTN_CENTER_Y - PLAY_BTN_SIDE / 2, PLAY_BTN_SIDE, prev_cb);
+    lv_obj_t *prev_icon = label_make(prev_btn, 0, 0, 0, LV_SYMBOL_PREV, f_icon32,
+                                     HC_INK, false, LV_TEXT_ALIGN_CENTER);
+    lv_obj_center(prev_icon);
 
-    label_make(s_main, 393, 430, 57, "音量 %", f_body, HC_MUTED, false, LV_TEXT_ALIGN_RIGHT);
+    lv_obj_t *play_btn = solid_square_button(
+        s_main, 130, PLAY_BTN_CENTER_Y - PLAY_BTN_CENTER_SIDE / 2, PLAY_BTN_CENTER_SIDE, play_toggle_cb);
+    s_lbl_play_icon = label_make(play_btn, 0, 0, 0, LV_SYMBOL_PLAY, f_icon38,
+                                 HC_INK, false, LV_TEXT_ALIGN_CENTER);
+    lv_obj_center(s_lbl_play_icon);
 
-    s_lbl_vol_big = label_make(s_main, 352, 370, 98, "00", f_num, HC_INK, false, LV_TEXT_ALIGN_RIGHT);
+    lv_obj_t *next_btn = solid_square_button(
+        s_main, 257, PLAY_BTN_CENTER_Y - PLAY_BTN_SIDE / 2, PLAY_BTN_SIDE, next_cb);
+    lv_obj_t *next_icon = label_make(next_btn, 0, 0, 0, LV_SYMBOL_NEXT, f_icon32,
+                                     HC_INK, false, LV_TEXT_ALIGN_CENTER);
+    lv_obj_center(next_icon);
 
-    hit_area(s_main, 0, 364, 96, 84, prev_cb, NULL);
-    hit_area(s_main, 96, 362, 152, 88, play_toggle_cb, NULL);
-    hit_area(s_main, 248, 364, 96, 84, next_cb, NULL);
+    label_make(s_main, 393, 430, 57, "音量", f_body, HC_MUTED, false, LV_TEXT_ALIGN_RIGHT);
+
+    /* 音量读数从右对齐改为占据区域左上角，清掉百分号。 */
+    s_lbl_vol_big = label_make(s_main, 352, 370, 98, "00", f_num, HC_INK, false, LV_TEXT_ALIGN_LEFT);
 
     /* 波形触摸寻址热区：事件冒泡到根对象，保证从左侧边缘起手仍可拉出曲库。 */
     lv_obj_t *wave_hit = hit_area(s_main, WAVE_AREA_X, WAVE_AXIS_Y - 16, 436, 36, NULL, NULL);
@@ -1542,9 +1588,9 @@ static void cc_refresh_clock(bool force)
         snprintf(buf, sizeof(buf), "--:--");
     }
     label_set_if_changed(s_cc_time, buf);
-    clock_date_text(&t, ok, buf, sizeof(buf));
+    clock_date_cn_text(&t, ok, buf, sizeof(buf));
     label_set_if_changed(s_cc_date, buf);
-    battery_text(buf, sizeof(buf));
+    battery_percent_text(buf, sizeof(buf));
     label_set_if_changed(s_cc_bat, buf);
 }
 
@@ -1702,41 +1748,44 @@ static void control_open(void)
     const lv_font_t *f_mono = &font_grid_mono_14;
     const lv_font_t *f_num = harmonia_font_num();
 
-    label_make(s_overlay, 18, 6, 260, "控制中心 / 01", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-    /* 右上角不再提供关闭按钮：整页上滑是唯一退出控制中心的手势。 */
-    s_cc_bat = label_make(s_overlay, 222, 6, 220, "电量 --%", f_body, HC_INK, false, LV_TEXT_ALIGN_RIGHT);
-    s_cc_time = label_make(s_overlay, 10, 30, 214, "00:00", f_num, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-    s_cc_date = label_make(s_overlay, 232, 48, 210, "----.--.--", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-    label_make(s_overlay, 232, 77, 210, "和声 / 本地", f_body, HC_MUTED, false, LV_TEXT_ALIGN_LEFT);
-    hline(s_overlay, 0, 112, HW);
+    /*
+     * 顶区只留时间、中文完整日期与右上角电量百分比：删除“控制中心 / 01”、
+     * 独立电量文案、“和声 / 本地”副标题；右侧电量字号略小于主时间。
+     * 顶部高度由 112px 收紧到 92px，下面所有分区与命中区随之上移 20px。
+     */
+    s_cc_time = label_make(s_overlay, 18, 10, 260, "00:00", f_num, HC_INK, false, LV_TEXT_ALIGN_LEFT);
+    s_cc_date = label_make(s_overlay, 18, 50, 324, "----年--月--日 星期--", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
+    s_cc_bat = label_make(s_overlay, 322, 8, 128, "--%", &lv_font_montserrat_38,
+                          HC_INK, false, LV_TEXT_ALIGN_RIGHT);
+    hline(s_overlay, 0, 92, HW);
 
-    /* 3 个参数格：连接 / 输出 / 均衡。 */
+    /* 3 个参数格：连接 / 输出 / 均衡（下移后的统一基准均比上一版少 20px）。 */
     static const char *const k_param_head[3] = {"01 连接", "02 输出", "03 均衡"};
     static const char *const k_param_sub[3] = {"蓝牙", "CS43131", "预设"};
     const int px[3] = {0, 153, 306};
     const int pw[3] = {153, 153, 154};
-    vline(s_overlay, 153, 112, 85);
-    vline(s_overlay, 306, 112, 85);
-    hline(s_overlay, 0, 196, HW);
+    vline(s_overlay, 153, 92, 85);
+    vline(s_overlay, 306, 92, 85);
+    hline(s_overlay, 0, 176, HW);
     for (int i = 0; i < 3; ++i) {
-        label_make(s_overlay, px[i] + 10, 119, pw[i] - 18, k_param_head[i], f_body, HC_ORANGE, false, LV_TEXT_ALIGN_LEFT);
-        s_cc_param_val[i] = label_make(s_overlay, px[i] + 10, 141, pw[i] - 18, "---", f_body, HC_INK, true, LV_TEXT_ALIGN_LEFT);
-        label_make(s_overlay, px[i] + 10, 171, pw[i] - 18, k_param_sub[i], f_body, HC_MUTED, false, LV_TEXT_ALIGN_LEFT);
-        hit_area(s_overlay, px[i], 112, pw[i], 84, cc_param_cb, (void *)(intptr_t)i);
+        label_make(s_overlay, px[i] + 10, 99, pw[i] - 18, k_param_head[i], f_body, HC_ORANGE, false, LV_TEXT_ALIGN_LEFT);
+        s_cc_param_val[i] = label_make(s_overlay, px[i] + 10, 121, pw[i] - 18, "---", f_body, HC_INK, true, LV_TEXT_ALIGN_LEFT);
+        label_make(s_overlay, px[i] + 10, 151, pw[i] - 18, k_param_sub[i], f_body, HC_MUTED, false, LV_TEXT_ALIGN_LEFT);
+        hit_area(s_overlay, px[i], 92, pw[i], 84, cc_param_cb, (void *)(intptr_t)i);
     }
 
     /* 音量 / 亮度：各 20 段，宽 15、步进 21，x=18..447。 */
-    s_cc_bar_lbl[0] = label_make(s_overlay, 18, 204, 260, "音量 / 50%", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-    s_cc_bar_lbl[1] = label_make(s_overlay, 18, 266, 260, "亮度 / 50%", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
+    s_cc_bar_lbl[0] = label_make(s_overlay, 18, 184, 260, "音量 / 50%", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
+    s_cc_bar_lbl[1] = label_make(s_overlay, 18, 246, 260, "亮度 / 50%", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
     for (int row = 0; row < 2; ++row) {
-        int y = row == 0 ? 226 : 288;
+        int y = row == 0 ? 206 : 268;
         for (int i = 0; i < 20; ++i) {
             s_cc_seg[row][i] = deco_rect(s_overlay, 18 + i * 21, y, 15, 22, HC_SECONDARY, false);
         }
         lv_obj_t *track = hit_area(s_overlay, 0, y - 12, HW, 46, NULL, NULL);
         cc_slider_events(track, row);
     }
-    hline(s_overlay, 0, 328, HW);
+    hline(s_overlay, 0, 308, HW);
 
     /* 底部 4 个入口。 */
     static const char *const k_tile_no[4] = {"01", "02", "03", "04"};
@@ -1744,13 +1793,13 @@ static void control_open(void)
     for (int i = 0; i < 4; ++i) {
         int x = i * 115;
         if (i > 0) {
-            vline(s_overlay, x, 328, 132);
+            vline(s_overlay, x, 308, 132);
         }
-        label_make(s_overlay, x + 10, 338, 95, k_tile_no[i], f_mono, HC_ORANGE, false, LV_TEXT_ALIGN_LEFT);
-        label_make(s_overlay, x + 10, 358, 98, k_tile_name[i], f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-        s_cc_val[i] = label_make(s_overlay, x + 10, 392, 104, i == 0 ? "进入" : "---", f_body, HC_MUTED, true, LV_TEXT_ALIGN_LEFT);
-        hit_area(s_overlay, x, 328, 115, 132, cc_tile_cb, (void *)(intptr_t)i);
-        label_make(s_overlay, x + 10, 430, 95, i == 0 ? "打开面板" : (i == 1 ? "轻触切换" : (i == 2 ? "轻触切换" : "待机表盘")), f_body, HC_MUTED, false, LV_TEXT_ALIGN_LEFT);
+        label_make(s_overlay, x + 10, 318, 95, k_tile_no[i], f_mono, HC_ORANGE, false, LV_TEXT_ALIGN_LEFT);
+        label_make(s_overlay, x + 10, 338, 98, k_tile_name[i], f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
+        s_cc_val[i] = label_make(s_overlay, x + 10, 372, 104, i == 0 ? "进入" : "---", f_body, HC_MUTED, true, LV_TEXT_ALIGN_LEFT);
+        hit_area(s_overlay, x, 308, 115, 132, cc_tile_cb, (void *)(intptr_t)i);
+        label_make(s_overlay, x + 10, 410, 95, i == 0 ? "打开面板" : (i == 1 ? "轻触切换" : (i == 2 ? "轻触切换" : "待机表盘")), f_body, HC_MUTED, false, LV_TEXT_ALIGN_LEFT);
     }
     events_bubble_recursive(s_overlay);
     cc_refresh_all(true);
@@ -1998,7 +2047,8 @@ static void lib_refresh_rows(bool reset_scroll)
             const char *dn = (de != NULL) ? playlist_get_string(de->name_str) : "";
             snprintf(num, sizeof(num), "%02u", (unsigned)(di + 1u));
             playlist_song_display_name(dn, title, sizeof(title));
-            snprintf(pathbuf, sizeof(pathbuf), "文件夹");
+            /* 目录行只保留名称、父路径列中的“文件夹”类型字样不再显示。 */
+            pathbuf[0] = '\0';
             snprintf(tag, sizeof(tag), ">");
         } else {
             uint32_t gi = start + first + (uint32_t)slot;
@@ -2297,6 +2347,10 @@ static void library_open(void)
         lv_obj_add_flag(s_lib_tab[i], LV_OBJ_FLAG_CLICKABLE);
         lv_obj_remove_flag(s_lib_tab[i], LV_OBJ_FLAG_SCROLLABLE);
         s_lib_tab_lbl[i] = label_make(s_lib_tab[i], 0, 14, w, k_tabs[i], f_body, HC_INK, false, LV_TEXT_ALIGN_CENTER);
+        /* 页签字号放大 50%（16 * 1.5 = 24px）：围绕文本中心缩放，46px 页签仍居中。 */
+        lv_obj_set_style_transform_pivot_x(s_lib_tab_lbl[i], w / 2, 0);
+        lv_obj_set_style_transform_pivot_y(s_lib_tab_lbl[i], 9, 0);
+        lv_obj_set_style_transform_zoom(s_lib_tab_lbl[i], 384, 0);
         lv_obj_add_event_cb(s_lib_tab[i], lib_tab_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
     }
     hline(drawer, 0, LIB_TAB_H, LIB_W);
@@ -2435,8 +2489,9 @@ static void lyrics_show_message(const char *msg)
  * 歌词块的中心对齐屏幕中心。切到相邻歌词时仍以 320ms ease-out 滑动；
  * 快速跳转/换歌直接定位，避免跨越多行时的长距离拖尾。
  *
- * 注意：缩放不参与 LVGL 排版，所以当前行使用较窄的排版宽度，放大 1.28 倍
- * 后仍不超过视口。换行高度必须等布局刷新后再读，不能沿用旧的固定行高。
+ * 注意：缩放不参与 LVGL 排版，所以字号的 1.5 倍放大统一通过 transform_zoom
+ * 完成，并按缩放比例收窄排版宽度；行距也要把缩放后的视觉高度计入，不能只
+ * 累加排版高度，否则放大后的相邻行会重叠。换行高度必须等布局刷新后再读。
  */
 static void lyrics_render_window(const lyrics_t *lyr, int32_t cur, bool animate)
 {
@@ -2452,6 +2507,7 @@ static void lyrics_render_window(const lyrics_t *lyr, int32_t cur, bool animate)
     if (first > max_first) {
         first = max_first;
     }
+    uint16_t row_zoom[LYR_ROWS] = {0};
     for (int j = 0; j < LYR_ROWS; ++j) {
         lv_obj_t *lbl = s_lyr_row[j];
         if (lbl == NULL) {
@@ -2464,19 +2520,20 @@ static void lyrics_render_window(const lyrics_t *lyr, int32_t cur, bool animate)
             lv_obj_remove_flag(lbl, LV_OBJ_FLAG_HIDDEN);
             int d = abs((int)li - (int)cur);
             uint32_t color = HC_MUTED;
-            uint16_t zoom = 225;
+            uint16_t zoom = 338;
             if (d == 0) {
-                /* 与歌词参考稿一致：当前行实黑高对比，靠字号而非高饱和色建立焦点。 */
+                /* 原字号整体放大 50%：328→492、256→384、240→360、225→338（四舍五入）。 */
                 color = HC_INK;
-                zoom = 328;
+                zoom = 492;
             } else if (d == 1) {
                 color = 0x5E5D58u;
-                zoom = 256;
+                zoom = 384;
             } else if (d == 2) {
                 color = 0x8C8982u;
-                zoom = 240;
+                zoom = 360;
             }
-            /* 当前行宽压缩到 324px，放大 1.28 倍后仍落在 424px 视口内。 */
+            row_zoom[j] = zoom;
+            /* 所有字号都大于 1.0x：先收窄排版宽度，放大后的视觉宽度仍落在视口内。 */
             int32_t label_w = LYR_VIEW_W - 8;
             if (zoom > 256u) {
                 label_w = label_w * 256 / (int32_t)zoom;
@@ -2493,27 +2550,28 @@ static void lyrics_render_window(const lyrics_t *lyr, int32_t cur, bool animate)
 
     /* 文本/宽度变化只标了自身尺寸；先跑一次布局，读到的才是换行后的高度。 */
     lv_obj_update_layout(s_lyr_scroll);
-    int32_t y = 0;
-    int32_t cur_top = 0;
-    int32_t cur_h = 0;
+    int32_t cursor = 0;
+    int32_t cur_center = 0;
     for (int j = 0; j < LYR_ROWS; ++j) {
         lv_obj_t *lbl = s_lyr_row[j];
         if (lbl == NULL || lv_obj_has_flag(lbl, LV_OBJ_FLAG_HIDDEN)) {
             continue;
         }
         int32_t row_h = lv_obj_get_height(lbl);
-        lv_obj_set_y(lbl, y);
+        int32_t zoom = row_zoom[j];
+        /* 布局高度只包含未缩放文本；放大后的视觉块向上下各扩 (vis_h-row_h)/2。 */
+        int32_t vis_h = (row_h * zoom + 128) / 256;
+        lv_obj_set_y(lbl, cursor + (vis_h - row_h) / 2);
         /* 单行与折成多行的歌词都围绕自身块中心缩放。 */
         lv_obj_set_style_transform_pivot_y(lbl, row_h / 2, 0);
         if (first + j == cur) {
-            cur_top = y;
-            cur_h = row_h;
+            cur_center = cursor + vis_h / 2;
         }
-        y += row_h + LYR_ITEM_GAP;
+        cursor += vis_h + LYR_ITEM_GAP;
     }
-    int32_t total_h = y > LYR_ITEM_GAP ? y - LYR_ITEM_GAP : LYR_VIEW_H;
+    int32_t total_h = cursor > LYR_ITEM_GAP ? cursor - LYR_ITEM_GAP : LYR_VIEW_H;
     lv_obj_set_height(s_lyr_scroll, total_h);
-    int32_t target_y = LYR_CENTER_Y - (cur_top + cur_h / 2);
+    int32_t target_y = LYR_CENTER_Y - cur_center;
     lv_obj_remove_flag(s_lyr_scroll, LV_OBJ_FLAG_HIDDEN);
     if (s_lyr_message != NULL) {
         lv_obj_add_flag(s_lyr_message, LV_OBJ_FLAG_HIDDEN);
@@ -2524,6 +2582,8 @@ static void lyrics_render_window(const lyrics_t *lyr, int32_t cur, bool animate)
     if (s_lyr_tick_r != NULL) {
         lv_obj_remove_flag(s_lyr_tick_r, LV_OBJ_FLAG_HIDDEN);
     }
+    /* 动画可能在上一行步进途中被新目标打断；从当前真实 y 接管，避免视觉跳变。 */
+    int32_t from_y = lv_obj_get_y(s_lyr_scroll);
     lv_anim_delete(s_lyr_scroll, lyrics_scroll_anim_exec);
     lv_obj_set_y(s_lyr_scroll, target_y);
     int32_t old_first = s_lyr_window_start;
@@ -2533,17 +2593,17 @@ static void lyrics_render_window(const lyrics_t *lyr, int32_t cur, bool animate)
                      old_cur >= 0 && cur >= old_first && cur < old_first + old_count &&
                      cur != old_cur;
     if (can_slide) {
-        /* 相邻步进按当前歌词块的实际高度估算，换行后仍从相邻位置滑动。 */
-        int32_t from_y = target_y + (cur - old_cur) * (cur_h + LYR_ITEM_GAP);
-        lv_obj_set_y(s_lyr_scroll, from_y);
-        lv_anim_t a;
-        lv_anim_init(&a);
-        lv_anim_set_var(&a, s_lyr_scroll);
-        lv_anim_set_exec_cb(&a, lyrics_scroll_anim_exec);
-        lv_anim_set_values(&a, from_y, target_y);
-        lv_anim_set_duration(&a, 320u);
-        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
-        (void)lv_anim_start(&a);
+        if (from_y != target_y) {
+            lv_obj_set_y(s_lyr_scroll, from_y);
+            lv_anim_t a;
+            lv_anim_init(&a);
+            lv_anim_set_var(&a, s_lyr_scroll);
+            lv_anim_set_exec_cb(&a, lyrics_scroll_anim_exec);
+            lv_anim_set_values(&a, from_y, target_y);
+            lv_anim_set_duration(&a, 320u);
+            lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+            (void)lv_anim_start(&a);
+        }
     }
     s_lyr_window_start = first;
     s_lyr_window_count = (uint32_t)(count < LYR_ROWS ? count : LYR_ROWS);
