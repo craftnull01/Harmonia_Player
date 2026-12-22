@@ -73,6 +73,7 @@ typedef enum {
     HS_MODAL_UNLOCK_ON,
     HS_MODAL_ENCLAVE,
     HS_MODAL_BT_LIST,
+    HS_MODAL_BT_DELETE,
     HS_MODAL_BT_SCAN,
     HS_MODAL_THEME_LIST,
     HS_MODAL_CLOCK_LIST,
@@ -116,6 +117,17 @@ static const char *const k_clock_names[] = { "标准作战", "初号机觉醒" }
 #define HS_CLOCK_COUNT ((int)(sizeof(k_clock_names) / sizeof(k_clock_names[0])))
 #define HS_BT_SCAN_MAX 16
 #define HS_BT_SCAN_PENDING_MS 700u
+/* 确认弹窗统一放大 15%（16px 基础字 × 295/256）并共用对称按钮布局。 */
+#define HS_CONFIRM_ZOOM 295
+#define HS_CONFIRM_W 400
+#define HS_CONFIRM_H 232
+#define HS_CONFIRM_BTN_W 172
+#define HS_CONFIRM_BTN_H 42
+#define HS_CONFIRM_BTN_GAP 16
+/* 已配对设备弹窗按需求独立放大 50%（16px × 384/256），行高同步扩开。 */
+#define HS_BT_LIST_W 400
+#define HS_BT_LIST_ZOOM 384
+#define HS_BT_LIST_ROW_H 56
 
 static hs_palette_t s_pal;
 static uint8_t s_theme_idx = 0;
@@ -148,6 +160,9 @@ static lv_obj_t *s_power_charge_text = NULL;
 static lv_obj_t *s_power_voltage_text = NULL;
 static lv_obj_t *s_bt_pair_value = NULL;
 static int s_bt_pair_shown = -1;
+/* 删除确认保存在遮罩下，确认回调关闭弹窗后还要靠它分发异步删除动作。 */
+static int s_bt_delete_idx = -1;
+static char s_bt_delete_name[BT_STORE_NAME_MAX];
 static uint32_t s_power_last_ms = 0;
 static lv_obj_t *s_time_date_text = NULL;
 static lv_obj_t *s_time_clock_text = NULL;
@@ -197,6 +212,7 @@ enum {
     ACT_BT_SCAN_DEVICE = 180,
     ACT_THEME_ITEM = 200,
     ACT_CLOCK_ITEM = 220,
+    ACT_BT_DELETE = 240,
     ACT_LIST_ITEM = 300,
 };
 
@@ -274,6 +290,28 @@ static void hs_scale_item_label(lv_obj_t *label, bool right_anchor)
     lv_obj_set_style_transform_zoom(label, 384, 0);
     lv_obj_set_style_transform_pivot_x(label, right_anchor ? 250 : 0, 0);
     lv_obj_set_style_transform_pivot_y(label, 0, 0);
+}
+
+static void hs_zoom_from_origin(lv_obj_t *label, int zoom)
+{
+    if (label == NULL) return;
+    lv_obj_set_style_transform_zoom(label, zoom, 0);
+    lv_obj_set_style_transform_pivot_x(label, 0, 0);
+    lv_obj_set_style_transform_pivot_y(label, 0, 0);
+}
+
+/* 按钮文案围绕对象几何中心缩放，两个等高按钮里的文字自然严格纵对齐。 */
+static void hs_button_label(lv_obj_t *btn, const char *text, int zoom)
+{
+    lv_obj_t *label = lv_label_create(btn);
+    lv_obj_remove_style_all(label);
+    lv_obj_set_style_text_font(label, harmonia_font_cjk(), 0);
+    lv_obj_set_style_text_color(label, hs_col(s_pal.ink), 0);
+    lv_label_set_text(label, text);
+    lv_obj_center(label);
+    if (zoom != 256) {
+        lv_obj_set_style_transform_zoom(label, zoom, 0);
+    }
 }
 
 /* 异步扫描期间只在文字真的变化时刷新标签，避免无意义重绘整块区域。 */
@@ -376,9 +414,12 @@ static void hs_modal_close(void)
     }
     s_modal_kind = HS_MODAL_NONE;
     hs_bt_scan_refs_clear();
+    s_bt_delete_idx = -1;
+    s_bt_delete_name[0] = '\0';
 }
 
-static lv_obj_t *hs_modal_begin(int w, int h, const char *title)
+static lv_obj_t *hs_modal_begin(int w, int h, const char *title,
+                                int title_zoom, int divider_y)
 {
     hs_modal_close();
     s_modal = lv_obj_create(lv_layer_top());
@@ -406,40 +447,40 @@ static lv_obj_t *hs_modal_begin(int w, int h, const char *title)
     lv_obj_add_flag(box, LV_OBJ_FLAG_EVENT_BUBBLE);
     /* 面板上的点在气泡到遮罩前先截断：遮罩只负责点外部取消。 */
     lv_obj_clear_flag(box, LV_OBJ_FLAG_EVENT_BUBBLE);
-    hs_label(box, 18, 12, w - 36, title, harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_LEFT);
-    hs_rect(box, 0, 40, w, 1, s_pal.ink);
+    lv_obj_t *title_label = hs_label(box, 18, 12, w - 36, title,
+                                      harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_LEFT);
+    hs_zoom_from_origin(title_label, title_zoom);
+    hs_rect(box, 0, divider_y, w, 1, s_pal.ink);
     return box;
 }
 
 static void hs_confirm_modal(hs_modal_t kind, const char *title,
                              const char *body, const char *ok_text)
 {
-    lv_obj_t *box = hs_modal_begin(360, 210, title);
+    lv_obj_t *box = hs_modal_begin(HS_CONFIRM_W, HS_CONFIRM_H, title,
+                                   HS_CONFIRM_ZOOM, 43);
     s_modal_kind = kind;
-    hs_label(box, 18, 53, 324, body, harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_LEFT);
-    lv_obj_t *cancel = hs_clickable_rect(box, 18, 156, 154, 38, ACT_MODAL_CANCEL, NULL);
+    lv_obj_t *body_label = hs_label(box, 22, 56, 320, body,
+                                    harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_LEFT);
+    hs_zoom_from_origin(body_label, HS_CONFIRM_ZOOM);
+
+    /* 两键等宽：总宽 360，左右各留 20，按钮组中心 = 弹窗中心 = 200。 */
+    const int btn_y = 168;
+    const int ok_x = (HS_CONFIRM_W + HS_CONFIRM_BTN_GAP) / 2;
+    const int cancel_x = (HS_CONFIRM_W - (2 * HS_CONFIRM_BTN_W + HS_CONFIRM_BTN_GAP)) / 2;
+    lv_obj_t *cancel = hs_clickable_rect(box, cancel_x, btn_y,
+                                         HS_CONFIRM_BTN_W, HS_CONFIRM_BTN_H,
+                                         ACT_MODAL_CANCEL, NULL);
     lv_obj_set_style_border_color(cancel, hs_col(s_pal.ink), 0);
     lv_obj_set_style_border_width(cancel, 1, 0);
-    lv_obj_t *cl = lv_label_create(cancel);
-    lv_obj_remove_style_all(cl);
-    lv_obj_set_size(cl, 154, 24);
-    lv_obj_set_pos(cl, 0, 7);
-    lv_obj_set_style_text_font(cl, harmonia_font_cjk(), 0);
-    lv_obj_set_style_text_color(cl, hs_col(s_pal.ink), 0);
-    lv_obj_set_style_text_align(cl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_text(cl, "取消");
+    hs_button_label(cancel, "取消", HS_CONFIRM_ZOOM);
 
-    lv_obj_t *ok = hs_clickable_rect(box, 188, 156, 154, 38, ACT_MODAL_CONFIRM, NULL);
+    lv_obj_t *ok = hs_clickable_rect(box, ok_x, btn_y,
+                                     HS_CONFIRM_BTN_W, HS_CONFIRM_BTN_H,
+                                     ACT_MODAL_CONFIRM, NULL);
     lv_obj_set_style_bg_color(ok, hs_col(s_pal.orange), 0);
     lv_obj_set_style_bg_opa(ok, LV_OPA_COVER, 0);
-    lv_obj_t *ol = lv_label_create(ok);
-    lv_obj_remove_style_all(ol);
-    lv_obj_set_size(ol, 154, 24);
-    lv_obj_set_pos(ol, 0, 7);
-    lv_obj_set_style_text_font(ol, harmonia_font_cjk(), 0);
-    lv_obj_set_style_text_color(ol, hs_col(s_pal.ink), 0);
-    lv_obj_set_style_text_align(ol, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_text(ol, ok_text);
+    hs_button_label(ok, ok_text, HS_CONFIRM_ZOOM);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -858,7 +899,7 @@ static void hs_show_option_list(hs_list_kind_t kind, const char *title)
     if (count <= 0) return;
     const int w = 380;
     const int h = 54 + count * 46;
-    lv_obj_t *box = hs_modal_begin(w, h, title);
+    lv_obj_t *box = hs_modal_begin(w, h, title, 256, 40);
     s_modal_kind = HS_MODAL_OPTION_LIST;
     s_list_kind = kind;
     const int cur = hs_list_current(kind);
@@ -1048,36 +1089,50 @@ static void hs_show_bt_list(void)
     int count = bt_store_count();
     if (count < 0) count = 0;
     if (count > BT_STORE_MAX_DEVICES) count = BT_STORE_MAX_DEVICES;
-    int h = 96 + (count > 0 ? count * 46 : 40) + 54;
-    lv_obj_t *box = hs_modal_begin(380, h, "已配对设备");
+    const int list_h = (count > 0) ? count * HS_BT_LIST_ROW_H : 56;
+    const int h = 56 + list_h + 24 + HS_CONFIRM_BTN_H + 16;
+    lv_obj_t *box = hs_modal_begin(HS_BT_LIST_W, h, "已配对设备",
+                                   HS_BT_LIST_ZOOM, 50);
     s_modal_kind = HS_MODAL_BT_LIST;
     if (count == 0) {
-        hs_label(box, 18, 58, 344, "暂无已配对设备", harmonia_font_cjk(),
-                 s_pal.mid_grey, LV_TEXT_ALIGN_LEFT);
+        lv_obj_t *empty = hs_label(box, 20, 70, 360, "暂无已配对设备",
+                                    harmonia_font_cjk(), s_pal.mid_grey, LV_TEXT_ALIGN_LEFT);
+        hs_zoom_from_origin(empty, HS_BT_LIST_ZOOM);
     } else {
         for (int i = 0; i < count; ++i) {
             bt_device_t dev;
             memset(&dev, 0, sizeof(dev));
             if (!bt_store_get(i, &dev)) continue;
-            int y = 50 + i * 46;
-            lv_obj_t *item = hs_clickable_rect(box, 10, y, 360, 42,
+            const int y = 56 + i * HS_BT_LIST_ROW_H;
+            const int del_w = 86;
+            const int del_x = HS_BT_LIST_W - 16 - del_w;
+            /* 左侧整块仍用于回连，右侧独立「删除」触控区避免误连。 */
+            lv_obj_t *item = hs_clickable_rect(box, 12, y + 2, del_x - 20, 52,
                                                ACT_BT_DEVICE + i, NULL);
-            hs_label(item, 8, 10, 330, dev.name[0] ? dev.name : "未命名设备",
-                     harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_LEFT);
-            hs_rect(box, 16, y + 43, 348, 1, s_pal.secondary);
+            lv_obj_t *name = hs_label(item, 8, 13, 180,
+                                      dev.name[0] ? dev.name : "未命名设备",
+                                      harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_LEFT);
+            /* 固定单行高度，超长设备名用省略号截断，不能换行压到下一条设备。 */
+            lv_obj_set_height(name, 30);
+            lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+            hs_zoom_from_origin(name, HS_BT_LIST_ZOOM);
+
+            lv_obj_t *del = hs_clickable_rect(box, del_x, y + 4, del_w,
+                                              HS_CONFIRM_BTN_H,
+                                              ACT_BT_DELETE + i, NULL);
+            lv_obj_set_style_border_color(del, hs_col(s_pal.ink), 0);
+            lv_obj_set_style_border_width(del, 1, 0);
+            hs_button_label(del, "删除", HS_BT_LIST_ZOOM);
+            hs_rect(box, 16, y + HS_BT_LIST_ROW_H, HS_BT_LIST_W - 32, 1,
+                    s_pal.secondary);
         }
     }
-    lv_obj_t *close = hs_clickable_rect(box, 18, h - 52, 344, 38, ACT_MODAL_CANCEL, NULL);
+    lv_obj_t *close = hs_clickable_rect(box, 20, h - 16 - HS_CONFIRM_BTN_H,
+                                        HS_BT_LIST_W - 40, HS_CONFIRM_BTN_H,
+                                        ACT_MODAL_CANCEL, NULL);
     lv_obj_set_style_border_color(close, hs_col(s_pal.ink), 0);
     lv_obj_set_style_border_width(close, 1, 0);
-    lv_obj_t *cl = lv_label_create(close);
-    lv_obj_remove_style_all(cl);
-    lv_obj_set_size(cl, 344, 24);
-    lv_obj_set_pos(cl, 0, 7);
-    lv_obj_set_style_text_font(cl, harmonia_font_cjk(), 0);
-    lv_obj_set_style_text_color(cl, hs_col(s_pal.ink), 0);
-    lv_obj_set_style_text_align(cl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_text(cl, "关闭");
+    hs_button_label(close, "关闭", HS_BT_LIST_ZOOM);
 }
 
 /* 轮询蓝牙扫描状态；只在弹窗仍打开时操作对象，避免快速关闭/重建后的悬空访问。 */
@@ -1162,7 +1217,7 @@ static void hs_show_bt_scan(void)
     const int h = 418;
     const int list_w = w - 24;
     const int row_w = list_w - 4;
-    lv_obj_t *box = hs_modal_begin(w, h, "搜索设备");
+    lv_obj_t *box = hs_modal_begin(w, h, "搜索设备", 256, 40);
     s_modal_kind = HS_MODAL_BT_SCAN;
     s_bt_scan_status = hs_label(box, 18, 50, w - 36, "正在搜索…（已发现 0 个）",
                                 harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_LEFT);
@@ -1565,6 +1620,8 @@ static void hs_rebuild(void)
     s_bt_shown_on = -1;
     s_bt_pair_value = NULL;
     s_bt_pair_shown = -1;
+    s_bt_delete_idx = -1;
+    s_bt_delete_name[0] = '\0';
     s_power_charge_text = NULL;
     s_power_voltage_text = NULL;
     s_time_date_text = NULL;
@@ -1652,6 +1709,9 @@ static void hs_action_cb(lv_event_t *e)
     }
     if (action == ACT_MODAL_CONFIRM) {
         hs_modal_t kind = s_modal_kind;
+        const int delete_idx = s_bt_delete_idx;
+        char delete_name[BT_STORE_NAME_MAX];
+        memcpy(delete_name, s_bt_delete_name, sizeof(delete_name));
         hs_modal_close();
         if (kind == HS_MODAL_OUTPUT_DIRECT) {
             hs_apply_output_profile(4);
@@ -1660,6 +1720,15 @@ static void hs_action_cb(lv_event_t *e)
             hs_unlock_apply_on();
         } else if (kind == HS_MODAL_ENCLAVE) {
             hs_enter_enclave();
+        } else if (kind == HS_MODAL_BT_DELETE) {
+            if (delete_idx >= 0 && delete_idx < bt_store_count()) {
+                bt_service_forget(delete_idx);
+                char msg[96];
+                snprintf(msg, sizeof(msg), "已删除 / %s",
+                         delete_name[0] ? delete_name : "蓝牙设备");
+                ui_toast_show(msg);
+            }
+            hs_rebuild();
         }
         return;
     }
@@ -1731,6 +1800,26 @@ static void hs_action_cb(lv_event_t *e)
         }
         hs_modal_close();
         hs_rebuild();
+        return;
+    }
+    if (action >= ACT_BT_DELETE && action < ACT_BT_DELETE + BT_STORE_MAX_DEVICES) {
+        if (s_modal_kind != HS_MODAL_BT_LIST) {
+            return;
+        }
+        const int idx = (int)(action - ACT_BT_DELETE);
+        bt_device_t dev;
+        memset(&dev, 0, sizeof(dev));
+        if (!bt_store_get(idx, &dev)) {
+            hs_modal_close();
+            hs_rebuild();
+            return;
+        }
+        hs_confirm_modal(HS_MODAL_BT_DELETE, "删除已配对设备？",
+                         "将断开并删除该设备的配对记录。\n已保存的音量与音效设置也会移除。",
+                         "删除设备");
+        s_bt_delete_idx = idx;
+        snprintf(s_bt_delete_name, sizeof(s_bt_delete_name), "%s",
+                 dev.name[0] ? dev.name : "蓝牙设备");
         return;
     }
     if (action >= ACT_LIST_ITEM) {

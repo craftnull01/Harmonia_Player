@@ -10,10 +10,6 @@
 
 static const char *TAG = "battery";
 
-/* 百分比融合阈值：gauge 与电压估算偏差超过该值就认为 E-Gauge 不可信
-   （参考文档 §6.3 建议 8%） */
-#define BATT_FUSE_MAX_DIFF   8
-
 /* 充电中未充满时的显示上限：E-Gauge 常在 CV 阶段就报 100%，直接上屏会让
    用户以为已经充满（充到 100% 后还有一段恒压涓流），只有阶段 DONE 才给 100 */
 #define BATT_CHG_MAX_DISPLAY 99
@@ -199,26 +195,34 @@ uint8_t battery_fuse_percent(uint8_t gauge, uint16_t vbat_mv, bool charging,
         return (gauge > BATT_CHG_MAX_DISPLAY) ? BATT_CHG_MAX_DISPLAY : gauge;
     }
 
+    /* 放电 / 待机：以 E-Gauge 为主，保证刚拔掉充电线时读数连续。
+       之前按静置 OCV 把 4.1V 左右的带载电压折算成约 85%，会与充电时的
+       98~99% 断层；实际上拔线后的几十 mV 压降主要来自负载，不是电量消失。
+       E-Gauge 本身会跟随充放电积分，因此不做“60%电量计 + 40%静置OCV”的混合。 */
     if (!gauge_ok) {
         if (used_voltage != NULL) {
             *used_voltage = true;
         }
         return v_soc;
-    }
-
-    const int diff = (int)gauge - (int)v_soc;
-    const bool gauge_endpoint_suspect =
-        ((gauge == 0 && vbat_mv > 3600) || (gauge == 100 && vbat_mv < 4000));
-
-    if (diff > BATT_FUSE_MAX_DIFF || diff < -BATT_FUSE_MAX_DIFF || gauge_endpoint_suspect) {
-        /* 偏差过大 / 端点明显对不上电压：电量计不可信，改用 OCV 电压表 */
+    } else if (gauge == 0u && vbat_mv > 3600u) {
+        /* 电量计报空但电芯仍有明显电压：明显是坏读数，不能因此触发低电判断。 */
+        if (used_voltage != NULL) {
+            *used_voltage = true;
+        }
+        return v_soc;
+    } else if (v_soc <= 5u) {
+        /* 保留低电安全兜底：带载电压已落到约 5% 以下时，无论电量计缓存多高，
+           都不能继续显示高电量。低电保护需要连续 60s，一次负载瞬态压降不会
+           直接触发关机；持续这样的低压才应告警。 */
+        if (gauge < v_soc) {
+            return gauge;
+        }
         if (used_voltage != NULL) {
             *used_voltage = true;
         }
         return v_soc;
     }
 
-    /* 两者都在可信区间：0.6×gauge + 0.4×电压（四舍五入） */
-    unsigned mixed = (unsigned)gauge * 6u + (unsigned)v_soc * 4u;
-    return (uint8_t)((mixed + 5u) / 10u);
+    /* 正常放电时直接用连续的电量计读数；不再用静置 OCV 拉低显示值。 */
+    return gauge;
 }

@@ -28,6 +28,9 @@ static const char *TAG = "time_date";
 #define TD_ROLLER_COL_H (TD_ROLLER_H + 40)   /* 小标题 + 间距 + 滚轮 */
 #define TD_BTN_H      48
 #define TD_GAP        12
+/* 日期/时间弹窗正文、标题、滚筒和按钮统用 UI_SYSTEM_FONT 24px；
+   本次交互要求这类带取消/保存的弹窗字号放大 15%，用中心缩放保留既有布局。 */
+#define TD_FONT_ZOOM  295
 
 #define TD_BG         lv_color_hex(0x141414)
 #define TD_ROW_BG     lv_color_hex(0x1E1E1E)
@@ -251,6 +254,7 @@ static lv_obj_t *panel_create(lv_obj_t *root, const char *title, int height)
     lv_label_set_text(title_lbl, title);
     lv_obj_set_style_text_font(title_lbl, UI_SYSTEM_FONT, 0);
     lv_obj_set_style_text_color(title_lbl, TD_TEXT, 0);
+    lv_obj_set_style_transform_zoom(title_lbl, TD_FONT_ZOOM, 0);
 
     return panel;
 }
@@ -269,6 +273,7 @@ static void roller_style_apply(lv_obj_t *roller)
     lv_obj_set_style_border_color(roller, lv_color_hex(0x333333), 0);
     lv_obj_set_style_radius(roller, 8, 0);
     lv_obj_set_style_pad_all(roller, 4, 0);
+    lv_obj_set_style_transform_zoom(roller, TD_FONT_ZOOM, 0);
 }
 
 /* 滚轮列：上方小标题 + 滚轮 */
@@ -291,6 +296,7 @@ static lv_obj_t *roller_column_create(lv_obj_t *panel, const char *caption,
     lv_label_set_text(cap, caption);
     lv_obj_set_style_text_font(cap, UI_SYSTEM_FONT, 0);
     lv_obj_set_style_text_color(cap, TD_DIM, 0);
+    lv_obj_set_style_transform_zoom(cap, TD_FONT_ZOOM, 0);
 
     lv_obj_t *roller = lv_roller_create(col);
     lv_roller_set_options(roller, options, LV_ROLLER_MODE_NORMAL);
@@ -324,6 +330,7 @@ static lv_obj_t *action_button_create(lv_obj_t *parent, const char *text,
     lv_obj_set_style_text_font(lbl, UI_SYSTEM_FONT, 0);
     lv_obj_set_style_text_color(lbl, primary ? lv_color_black() : TD_TEXT, 0);
     lv_obj_center(lbl);
+    lv_obj_set_style_transform_zoom(lbl, TD_FONT_ZOOM, 0);
 
     if (cb != NULL) {
         lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, user_data);

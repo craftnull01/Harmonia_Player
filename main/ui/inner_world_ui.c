@@ -284,9 +284,14 @@ static lv_obj_t *iw_confirm_button(lv_obj_t *box, int x, int y, int w, int h,
     lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *lbl = iw_label(btn, 0, (h - 24) / 2, w, text,
-                             harmonia_font_cjk(), 2, LV_TEXT_ALIGN_CENTER);
-    (void)lbl;
+    /* 与交互域确认弹窗一致：16px 字体放大 15%，以按钮几何中心对齐文案。 */
+    lv_obj_t *lbl = lv_label_create(btn);
+    lv_obj_remove_style_all(lbl);
+    lv_obj_set_style_text_font(lbl, harmonia_font_cjk(), 0);
+    lv_obj_set_style_text_color(lbl, iw_col(2), 0);
+    lv_label_set_text(lbl, text);
+    lv_obj_center(lbl);
+    lv_obj_set_style_transform_zoom(lbl, 295, 0);
     return btn;
 }
 
@@ -307,8 +312,8 @@ void inner_world_ui_request_restart(void)
 
     lv_obj_t *box = lv_obj_create(s_confirm);
     lv_obj_remove_style_all(box);
-    lv_obj_set_pos(box, 50, 125);
-    lv_obj_set_size(box, 360, 210);
+    lv_obj_set_pos(box, 30, 114);
+    lv_obj_set_size(box, 400, 232);
     lv_obj_set_style_bg_color(box, iw_col(0), 0);
     lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(box, iw_col(2), 0);
@@ -316,13 +321,22 @@ void inner_world_ui_request_restart(void)
     lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
 
-    iw_label(box, 18, 12, 324, "回到交互域？", harmonia_font_cjk(), 2, LV_TEXT_ALIGN_LEFT);
-    iw_rect(box, 0, 40, 360, 1, 2);
-    iw_label(box, 18, 53, 324,
-             "正在销毁飞地\n设备即将返回交互域", harmonia_font_cjk(), 2, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *title = iw_label(box, 18, 12, 364, "回到交互域？",
+                               harmonia_font_cjk(), 2, LV_TEXT_ALIGN_LEFT);
+    lv_obj_set_style_transform_zoom(title, 295, 0);
+    lv_obj_set_style_transform_pivot_x(title, 0, 0);
+    lv_obj_set_style_transform_pivot_y(title, 0, 0);
+    iw_rect(box, 0, 43, 400, 1, 2);
+    lv_obj_t *body = iw_label(box, 22, 56, 320,
+                              "正在销毁飞地\n设备即将返回交互域",
+                              harmonia_font_cjk(), 2, LV_TEXT_ALIGN_LEFT);
+    lv_obj_set_style_transform_zoom(body, 295, 0);
+    lv_obj_set_style_transform_pivot_x(body, 0, 0);
+    lv_obj_set_style_transform_pivot_y(body, 0, 0);
 
-    iw_confirm_button(box, 18, 156, 154, 38, "取消", false, iw_confirm_cancel_cb);
-    iw_confirm_button(box, 188, 156, 154, 38, "返回交互域", true, iw_confirm_ok_cb);
+    /* 两键等宽、左右对称，文案在等高按钮内以中心缩放，严格纵向对齐。 */
+    iw_confirm_button(box, 20, 168, 172, 42, "取消", false, iw_confirm_cancel_cb);
+    iw_confirm_button(box, 208, 168, 172, 42, "返回交互域", true, iw_confirm_ok_cb);
 }
 
 /* ------------------------------------------------------------------ */
