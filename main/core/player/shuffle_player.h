@@ -76,6 +76,16 @@ int32_t shuffle_player_find_in_block(uint64_t block_index, uint32_t global);
  */
 uint64_t shuffle_player_random_start(void);
 
+/**
+ * @brief 设置随机序列是否跨重启保持确定性
+ *
+ * 开：块种子只由块号决定，保存逻辑位置即可跨重启复原同一排列（默认）。
+ * 关：块种子叠加一份每次启动重新生成的硬件随机盐；本次启动内上一曲/下一曲
+ *     仍自洽，但重启后同一位置不再对应原来的歌曲。
+ */
+void shuffle_player_set_deterministic(bool on);
+bool shuffle_player_is_deterministic(void);
+
 #ifdef __cplusplus
 }
 #endif

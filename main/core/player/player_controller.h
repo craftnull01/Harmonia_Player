@@ -163,6 +163,14 @@ void player_controller_set_loop_mode(player_loop_mode_t mode);
  */
 void player_controller_set_shuffle(bool on);
 
+/**
+ * @brief 设置随机序列是否跨重启保持确定性（落盘由调用方同步完成）
+ *
+ * 开：保持无限确定性列表；关：本次启动的序列叠加硬件随机盐。切换时若正在
+ * 随机播放，会把当前歌曲重新定位到新序列，不中断当前播放。
+ */
+void player_controller_set_shuffle_deterministic(bool on);
+
 /** @brief 读取播放器状态快照（供前端界面刷新） */
 void player_controller_get_status(player_controller_status_t *out);
 

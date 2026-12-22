@@ -47,6 +47,7 @@
 #include "core/image/cover_jpeg.h"
 #include "core/player/player_controller.h"
 #include "core/storage/playlist.h"
+#include "core/storage/config_store.h"
 #include "core/ui/lvgl_port.h"
 #include "core/utils/power_service.h"
 #include "core/utils/task_psram.h"
@@ -399,6 +400,7 @@ static void wf_screen_click_cb(lv_event_t *e)
         return;
     }
     s_awake_selected = !s_awake_selected;
+    config_store_set_clock_style(s_awake_selected);
     wf_update_mode();
     if (s_mode != WF_MODE_EMERGENCY) {
         ESP_LOGI(TAG, "theme -> %d", (int)s_mode);
@@ -653,7 +655,7 @@ static void wf_do_lock(void)
     /* 初始数据 */
     wf_read_rtc();
     wf_refresh_time_labels();
-    s_awake_selected = false;
+    /* 保留用户在设置页选择的待机风格；低电量紧急态仍由 wf_refresh_battery 优先覆盖。 */
     s_mode = WF_MODE_NORMAL;
     wf_apply_mode();
     wf_refresh_battery();       /* 低电量时这里会切到 EMERGENCY */
@@ -751,6 +753,8 @@ void watchface_create(void)
         return;
     }
     s_created = true;
+    /* 待机表盘风格由全局配置恢复；低电紧急态仍由 wf_update_mode 优先覆盖。 */
+    s_awake_selected = config_store_get_clock_style();
 
     /* 覆盖层：铺满 460×460 的纯黑不透明层，挂在当前活动屏幕上最上层；
        进入锁屏时还会 move_foreground（懒加载的设置菜单可能更晚创建）。 */
@@ -908,4 +912,16 @@ void watchface_note_activity(void)
 bool watchface_is_locked(void)
 {
     return s_locked;
+}
+
+bool watchface_get_awake_style(void)
+{
+    return s_awake_selected;
+}
+
+void watchface_set_awake_style(bool awakening)
+{
+    s_awake_selected = awakening;
+    config_store_set_clock_style(awakening);
+    wf_update_mode();
 }

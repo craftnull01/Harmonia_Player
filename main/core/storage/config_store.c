@@ -62,6 +62,9 @@ static const char *TAG = "config_store";
 #define KEY_OUT_PROFILE      "outprof"      /* 输出档：0~2=耳机低/中/高阻，3=线路，4=直通（默认 3） */
 #define KEY_HP_GAIN          "hpgain"       /* 耳机增益档 0~2（低/中/高阻），切线路后仍记住（默认 0） */
 #define KEY_SOUND_PRESET     "sndpres"      /* 内置音效方案 0~2；0xFF=未选（用 .eq 或无 EQ） */
+#define KEY_UI_THEME         "uitheme"      /* Harmonia 界面主题：0=暖纸，1=夜墨 */
+#define KEY_SHUFFLE_DET      "shufdet"      /* 确定性随机：1=同曲库同起点可复现（默认），0=每会话换盐 */
+#define KEY_CLOCK_STYLE      "clkstyle"     /* 待机表盘：0=标准作战，1=初号机觉醒 */
 #define KEY_FW_SHA           "fwsha"        /* 上次启动时的固件 app_elf_sha256（32B） */
 /* ---------- 飞地 DAC 模式（USB 声卡）专用键（2026-11） ----------
    与播放器配置隔离：不随配置槽位切换、不写旧全局键，只有飞地读写。
@@ -191,6 +194,10 @@ static bool     s_lyrics = (CONFIG_STORE_LYRICS_DEFAULT != 0);
    就软件停充（约 80~90% 电量），false=标准满电。全局键，不进配置槽位；
    设置菜单「电源选项」切换。 */
 static bool     s_batt_care = (CONFIG_STORE_BATT_CARE_DEFAULT != 0);
+/* Harmonia 主题与待机表盘风格：全局键，跨重启保留，不进入配置槽位。 */
+static uint8_t  s_ui_theme = 0;
+static bool     s_shuffle_det = true;
+static bool     s_clock_style = false;
 /* DAC 过采样滤波器（全局键 dacfilter）：默认 0x02 = 快速滚降 + 最小相位 +
    高通，等于芯片复位默认值（老用户升级后音色不变）。取值见 cs43131.h 的
    cs43131_filter_t；本模块只存储，实际切换由 UI 调 cs43131_set_pcm_filter。 */
@@ -932,6 +939,24 @@ void config_store_init(void)
     } else {
         s_batt_care = (batt_care != 0);
     }
+    uint8_t ui_theme = 0;
+    if (nvs_get_u8(s_nvs, KEY_UI_THEME, &ui_theme) == ESP_OK && ui_theme <= 1u) {
+        s_ui_theme = ui_theme;
+    } else {
+        s_ui_theme = 0;
+    }
+    uint8_t shuffle_det = 1;
+    if (nvs_get_u8(s_nvs, KEY_SHUFFLE_DET, &shuffle_det) == ESP_OK) {
+        s_shuffle_det = (shuffle_det != 0);
+    } else {
+        s_shuffle_det = true;
+    }
+    uint8_t clock_style = 0;
+    if (nvs_get_u8(s_nvs, KEY_CLOCK_STYLE, &clock_style) == ESP_OK) {
+        s_clock_style = (clock_style != 0);
+    } else {
+        s_clock_style = false;
+    }
     /* 自动重扫：无记录（首次烧录/升级）时默认开启（与旧行为一致：开机查曲库变化） */
     uint8_t auto_rescan = 1;
     if (nvs_get_u8(s_nvs, KEY_AUTO_RESCAN, &auto_rescan) != ESP_OK) {
@@ -1276,6 +1301,21 @@ bool config_store_get_lyrics(void)
 bool config_store_get_batt_care(void)
 {
     return s_batt_care;
+}
+
+uint8_t config_store_get_ui_theme(void)
+{
+    return s_ui_theme;
+}
+
+bool config_store_get_shuffle_deterministic(void)
+{
+    return s_shuffle_det;
+}
+
+bool config_store_get_clock_style(void)
+{
+    return s_clock_style;
 }
 
 uint8_t config_store_get_dac_filter(void)
@@ -1703,6 +1743,33 @@ void config_store_set_batt_care(bool on)
     }
     s_batt_care = on;
     cfg_write_u8(KEY_BATT_CARE, on ? 1 : 0);
+}
+
+void config_store_set_ui_theme(uint8_t theme)
+{
+    if (theme > 1u || theme == s_ui_theme) {
+        return;
+    }
+    s_ui_theme = theme;
+    cfg_write_u8(KEY_UI_THEME, theme);
+}
+
+void config_store_set_shuffle_deterministic(bool on)
+{
+    if (on == s_shuffle_det) {
+        return;
+    }
+    s_shuffle_det = on;
+    cfg_write_u8(KEY_SHUFFLE_DET, on ? 1u : 0u);
+}
+
+void config_store_set_clock_style(bool armed)
+{
+    if (armed == s_clock_style) {
+        return;
+    }
+    s_clock_style = armed;
+    cfg_write_u8(KEY_CLOCK_STYLE, armed ? 1u : 0u);
 }
 
 /* DAC 过采样滤波器（设置菜单「音频输出」→「过采样滤波器」）：只存 NVS，

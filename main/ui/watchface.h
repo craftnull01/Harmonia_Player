@@ -44,6 +44,12 @@ void watchface_note_activity(void);
 /** @brief 当前是否处于表盘锁屏状态（不论屏幕亮/灭） */
 bool watchface_is_locked(void);
 
+/** @brief 当前唤醒态选择：false=标准作战，true=初号机觉醒（低电紧急态不受影响） */
+bool watchface_get_awake_style(void);
+
+/** @brief 设置唤醒态选择；设置页和锁屏点击共用，立即在当前表盘生效（LVGL 任务调用） */
+void watchface_set_awake_style(bool awakening);
+
 #ifdef __cplusplus
 }
 #endif

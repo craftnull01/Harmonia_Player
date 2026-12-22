@@ -127,6 +127,7 @@ set(MAIN_SRCS_PLAYER
     "ui/harmonia_fonts/font_grid_mono_14.c"
     "ui/harmonia_fonts/font_grid_micro_10.c"
     "ui/harmonia_fonts/harmonia_fonts.c"
+    "ui/harmonia_settings.c"
     "ui/main_ui.c"
     "ui/now_playing.c"
     "ui/now_playing_lyrics.c"      # 正在播放页歌词层（渐变/滚动/显隐判断）

@@ -22,6 +22,7 @@
 #include "core/utils/sleep_timer.h"
 #include "ui/app.h"
 #include "ui/harmonia_fonts/harmonia_fonts.h"
+#include "ui/harmonia_settings.h"
 #include "ui/watchface.h"
 
 #include <math.h>
@@ -55,13 +56,14 @@ static const char *TAG = "harmonia_ui";
 #define HW 460
 #define HH 460
 
-#define HC_PAPER       0xEDEBE7u
-#define HC_SECONDARY   0xDCD8D0u
-#define HC_INK         0x131211u
-#define HC_ORANGE      0xF04E1Fu
-#define HC_MUTED       0xB5B1AAu
-#define HC_MID_GREY    0x77736Du
-#define HC_NEAR_INK    0x4A4844u
+/* 配色来自 Harmonia 主题模块（暖纸 / 夜墨）；函数在创建对象时取值。 */
+#define HC_PAPER       (harmonia_theme_color(0))
+#define HC_SECONDARY   (harmonia_theme_color(1))
+#define HC_INK         (harmonia_theme_color(2))
+#define HC_ORANGE      (harmonia_theme_color(3))
+#define HC_MUTED       (harmonia_theme_color(4))
+#define HC_MID_GREY    (harmonia_theme_color(5))
+#define HC_NEAR_INK    (harmonia_theme_color(6))
 
 /*
  * 主屏顶栏：格式列变宽以容纳“24bit/176.4kHz”，歌曲列仍留到电量分隔线。
@@ -510,6 +512,7 @@ static void lyrics_scroll_anim_exec(void *var, int32_t v);
 
 static void overlay_destroy_only(void)
 {
+    harmonia_settings_cleanup();
     if (s_confirm != NULL) {
         lv_obj_del(s_confirm);
         s_confirm = NULL;
@@ -1837,7 +1840,8 @@ static void control_open(void)
      * 因此日期与分隔线之间留出足够空隙。
      */
     s_cc_time = label_make(s_overlay, 18, 10, 260, "00:00", f_num, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-    s_cc_date = label_make(s_overlay, 18, 58, 424, "----年--月--日 星期--", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
+    /* 日期比上方时间小一号（24px），并比上一版再下移几像素，和日期栏上沿留白。 */
+    s_cc_date = label_make(s_overlay, 18, 62, 424, "----年--月--日 星期--", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
     lv_obj_set_style_transform_zoom(s_cc_date, 384, 0);
     lv_obj_set_style_transform_pivot_x(s_cc_date, 0, 0);
     lv_obj_set_style_transform_pivot_y(s_cc_date, 0, 0);
@@ -1856,35 +1860,56 @@ static void control_open(void)
         /* 方块 10×10，与 16px 字体的字形中线对齐。 */
         s_cc_state_dot[i] = deco_rect(s_overlay, px[i] + 10, 103, 10, 10, HC_MID_GREY, false);
         label_make(s_overlay, px[i] + 26, 99, pw[i] - 32, k_param_head[i], f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-        s_cc_param_val[i] = label_make(s_overlay, px[i] + 10, 128, pw[i] - 18, "---", f_body, HC_INK, true, LV_TEXT_ALIGN_LEFT);
+        /*
+         * 第二行是当前参数值，放大到标题的 220%（16px → 35.2px）。
+         * LVGL 的 transform 不参与排版，所以控件宽度按 1/2.2 预留：
+         * 4 个汉字刚好能完整显示，更长的蓝牙设备名自动横向滚动。
+         */
+        s_cc_param_val[i] = label_make(s_overlay, px[i] + 10, 126, 64, "---", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
+        lv_label_set_long_mode(s_cc_param_val[i], LV_LABEL_LONG_SCROLL_CIRCULAR);
+        lv_obj_set_style_transform_zoom(s_cc_param_val[i], 563, 0);
+        lv_obj_set_style_transform_pivot_x(s_cc_param_val[i], 0, 0);
+        lv_obj_set_style_transform_pivot_y(s_cc_param_val[i], 0, 0);
         hit_area(s_overlay, px[i], 92, pw[i], 84, cc_param_cb, (void *)(intptr_t)i);
     }
 
-    /* 音量 / 亮度：各 20 段，宽 15、步进 21，x=18..447。 */
-    s_cc_bar_lbl[0] = label_make(s_overlay, 18, 184, 260, "音量 / 50%", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-    s_cc_bar_lbl[1] = label_make(s_overlay, 18, 246, 260, "亮度 / 50%", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
+    /*
+     * 底栏压缩 25%（152px → 114px）后，把省下的高度还给音量和亮度：
+     * 两行标签、色块和触控区整体下移，仍保持 20 段（宽15、步进21）。
+     */
+    s_cc_bar_lbl[0] = label_make(s_overlay, 18, 190, 260, "音量 / 50%", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
+    s_cc_bar_lbl[1] = label_make(s_overlay, 18, 256, 260, "亮度 / 50%", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
     for (int row = 0; row < 2; ++row) {
-        int y = row == 0 ? 206 : 268;
+        int y = row == 0 ? 212 : 278;
         for (int i = 0; i < 20; ++i) {
             s_cc_seg[row][i] = deco_rect(s_overlay, 18 + i * 21, y, 15, 22, HC_SECONDARY, false);
         }
-        lv_obj_t *track = hit_area(s_overlay, 0, y - 12, HW, 46, NULL, NULL);
+        lv_obj_t *track = hit_area(s_overlay, 0, y - 14, HW, 52, NULL, NULL);
         cc_slider_events(track, row);
     }
-    hline(s_overlay, 0, 308, HW);
+    hline(s_overlay, 0, 346, HW);
 
-    /* 底部 4 个入口：去掉编号和说明小字，后两格的第一行是状态值。 */
+    /*
+     * 底部 4 个入口：顶栏由 152px 缩到 114px，标题放大到 32px 并水平居中，
+     * 睡眠/输出的第二行也用 32px，四列共用的 y 保证纵向对齐。
+     */
     static const char *const k_tile_name[4] = {"设置", "睡眠", "输出", "时钟"};
     for (int i = 0; i < 4; ++i) {
         int x = i * 115;
         if (i > 0) {
-            vline(s_overlay, x, 308, 132);
+            vline(s_overlay, x, 346, 114);
         }
-        label_make(s_overlay, x + 10, 326, 95, k_tile_name[i], f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
+        lv_obj_t *title = label_make(s_overlay, x, 351, 115, k_tile_name[i], f_body, HC_INK, false, LV_TEXT_ALIGN_CENTER);
+        lv_obj_set_style_transform_zoom(title, 512, 0);
+        lv_obj_set_style_transform_pivot_x(title, 57, 0);
+        lv_obj_set_style_transform_pivot_y(title, 0, 0);
         if (i == 1 || i == 2) {
-            s_cc_val[i] = label_make(s_overlay, x + 10, 368, 104, "---", f_body, HC_MUTED, true, LV_TEXT_ALIGN_LEFT);
+            s_cc_val[i] = label_make(s_overlay, x, 394, 115, "---", f_body, HC_INK, false, LV_TEXT_ALIGN_CENTER);
+            lv_obj_set_style_transform_zoom(s_cc_val[i], 512, 0);
+            lv_obj_set_style_transform_pivot_x(s_cc_val[i], 57, 0);
+            lv_obj_set_style_transform_pivot_y(s_cc_val[i], 0, 0);
         }
-        hit_area(s_overlay, x, 308, 115, 132, cc_tile_cb, (void *)(intptr_t)i);
+        hit_area(s_overlay, x, 346, 115, 114, cc_tile_cb, (void *)(intptr_t)i);
     }
     events_bubble_recursive(s_overlay);
     cc_refresh_all(true);
@@ -3105,45 +3130,11 @@ static void settings_open(void)
     overlay_destroy_only();
     s_page = PAGE_SETTINGS;
     make_overlay();
+    if (s_overlay == NULL) {
+        return;
+    }
     lv_obj_remove_flag(s_overlay, LV_OBJ_FLAG_CLICKABLE);
-
-    const lv_font_t *f_body = harmonia_font_cjk();
-    const lv_font_t *f_mono = &font_grid_mono_14;
-    const lv_font_t *f_icon16 = &lv_font_montserrat_16;
-    label_make(s_overlay, 12, 9, 250, "设置 / 系统功能九宫格", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-    label_make(s_overlay, 330, 9, 118, "09 项功能", f_body, HC_MUTED, false, LV_TEXT_ALIGN_RIGHT);
-    hline(s_overlay, 0, 36, HW);
-    const int cell_h = 141;
-    for (int r = 1; r < 3; ++r) {
-        hline(s_overlay, 0, 36 + r * cell_h, HW);
-    }
-    vline(s_overlay, 153, 36, 424);
-    vline(s_overlay, 306, 36, 424);
-
-    static const char *const k_no[9] = {
-        "01", "02", "03", "04", "05", "06", "07", "08", "09"
-    };
-    static const char *const k_name[9] = {
-        "安全飞地", "数字滤波", "音量解锁", "蓝牙连接",
-        "时间格式", "电池保护", "歌词显示", "睡眠定时", "返回播放"
-    };
-    static const char *const k_icon[9] = {
-        LV_SYMBOL_UPLOAD, LV_SYMBOL_AUDIO, LV_SYMBOL_WARNING, LV_SYMBOL_AUDIO,
-        LV_SYMBOL_REFRESH, LV_SYMBOL_BATTERY_FULL, LV_SYMBOL_LIST, LV_SYMBOL_POWER, LV_SYMBOL_LEFT
-    };
-    for (int i = 0; i < 9; ++i) {
-        int col = i % 3;
-        int row = i / 3;
-        int x = col * 153;
-        int y = 36 + row * cell_h;
-        int w = (col == 2) ? 154 : 153;
-        label_make(s_overlay, x + 12, y + 12, 60, k_no[i], f_mono, HC_ORANGE, false, LV_TEXT_ALIGN_LEFT);
-        label_make(s_overlay, x + w - 44, y + 10, 32, k_icon[i], f_icon16, HC_MUTED, false, LV_TEXT_ALIGN_RIGHT);
-        label_make(s_overlay, x + 12, y + 64, w - 24, k_name[i], f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-        s_set_val[i] = label_make(s_overlay, x + 12, y + 98, w - 24, "---", f_body, HC_MID_GREY, true, LV_TEXT_ALIGN_LEFT);
-        hit_area(s_overlay, x, y, w, cell_h, settings_item_cb, (void *)(intptr_t)i);
-    }
-    settings_refresh_values();
+    harmonia_settings_open(s_overlay, overlay_close_to_main);
 }
 
 /* ------------------------------------------------------------------ */
@@ -3349,6 +3340,8 @@ static void harmonia_tick(lv_timer_t *timer)
         cc_refresh_clock(false);
     } else if (s_page == PAGE_LYRICS) {
         lyrics_update();
+    } else if (s_page == PAGE_SETTINGS) {
+        harmonia_settings_tick();
     }
 }
 
@@ -3357,6 +3350,7 @@ static void harmonia_tick(lv_timer_t *timer)
 /* ------------------------------------------------------------------ */
 void main_ui_create(void)
 {
+    harmonia_theme_reload();
     const size_t pixels = (size_t)HW * HH;
     const size_t bytes = pixels * sizeof(uint16_t);
     const uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;

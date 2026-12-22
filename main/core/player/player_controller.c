@@ -90,6 +90,7 @@ typedef enum {
     CMD_PLAY_SONG_RANDOM, /* 随机模式按指定随机位置播放（arg64=位置，不重新生成；
                              用于开机恢复随机序列现场） */
     CMD_SET_SHUFFLE,/* 设置随机播放开关（arg=0/1） */
+    CMD_SET_SHUFFLE_DET, /* 设置随机序列是否跨重启确定（arg=0/1） */
     CMD_FINISHED,   /* 播放结束（自然播完/坏曲/无法播放，arg=mp3_player_stop_reason_t） */
     CMD_STOP,       /* 停止 */
     CMD_RELOAD_LYRICS, /* 按 config_store 的歌词开关重新加载/释放当前歌词 */
@@ -610,6 +611,23 @@ static void player_cmd_set_shuffle(bool on)
     ESP_LOGI(TAG, "shuffle -> %d", (int)on);
 }
 
+/* 切换确定性随机：立即换用（或撤销）会话随机盐，并把当前歌曲重新定位到
+   新序列中的某个随机块，避免下一次“上一曲/下一曲”跳回旧序列。 */
+static void player_cmd_set_shuffle_det(bool on)
+{
+    if (on == shuffle_player_is_deterministic()) {
+        return;
+    }
+    shuffle_player_set_deterministic(on);
+    if (s_shuffle) {
+        player_shuffle_relocate(s_cur_global);
+        if (s_shuffle) {
+            config_store_set_shuffle_pos(s_shuffle_pos);
+        }
+    }
+    ESP_LOGI(TAG, "shuffle deterministic -> %d", (int)on);
+}
+
 /* 控制器任务：串行处理命令队列中的所有控制请求 */
 static void player_task(void *arg)
 {
@@ -710,6 +728,7 @@ static void player_task(void *arg)
             break;
         }
         case CMD_SET_SHUFFLE: player_cmd_set_shuffle(msg.arg != 0); break;
+        case CMD_SET_SHUFFLE_DET: player_cmd_set_shuffle_det(msg.arg != 0); break;
         case CMD_FINISHED: {
             /* 播放结束收口（arg = mp3_player_stop_reason_t）：
                - NATURAL：正常自然播完 → 按循环模式自动续播，清空连续坏曲计数；
@@ -865,10 +884,9 @@ esp_err_t player_controller_init(void)
                  (unsigned)last_global, (unsigned)last_pos_s);
     }
 
-    /* 关机前播放状态记忆（NVS）：false=关机前已暂停/停止 → 开机只恢复
-       当前歌曲不自动播放，随后紧跟 CMD_PAUSE 停在暂停态；
-       true=关机前在播放 → 开机自动播放。无 NVS 记录时默认 false（暂停）。 */
-    const bool resume_paused = !config_store_get_was_playing();
+    /* 交互域开机默认安静：无论上次关机前是否在播放，都只恢复歌曲/进度并
+       停在暂停态，由用户主动点播放。飞地/蓝牙等独立输出不属于这条启动链。 */
+    const bool resume_paused = true;
 
     /* 耳机拔出检测（设置 → 播放设置，默认关）：功能开启、未走蓝牙且耳机
        已拔出时，**开机只恢复现场、不自动播放**。audio_has_valid_audio_output()
@@ -901,6 +919,7 @@ esp_err_t player_controller_init(void)
     /* 恢复随机播放开关（NVS）：开启时按"当前列表"（上次播放歌曲所在目录）
        初始化随机列表缓存，并恢复/生成随机位置。缓存分配失败则降级为
        顺序播放（持久化开关同步回写，保证设置页图标与实际行为一致）。 */
+    shuffle_player_set_deterministic(config_store_get_shuffle_deterministic());
     s_shuffle = config_store_get_shuffle();
     if (s_shuffle) {
         /* 确定随机列表目录：优先用上次播放歌曲所在目录（保存现场一致）；
@@ -935,7 +954,9 @@ esp_err_t player_controller_init(void)
     } else if (s_shuffle) {
         const playlist_dir_entry_t *dir = playlist_dir_at(s_shuffle_dir);
         uint64_t saved_pos = 0;
-        bool has_pos = config_store_get_shuffle_pos(&saved_pos);
+        /* 关闭确定性后每次启动都换会话盐，旧位置已映射到另一首歌，不能当恢复现场用。 */
+        bool has_pos = config_store_get_shuffle_deterministic() &&
+                       config_store_get_shuffle_pos(&saved_pos);
         int32_t in_dir = has_pos ? shuffle_player_get_index_at(saved_pos) : -1;
         /* 恢复的随机位置是否就是保存现场那首歌：只有它是时才 seek 到保存的
            秒数（位置越界 → 播第一首，秒数属于别的歌，不能套过去） */
@@ -1094,6 +1115,11 @@ void player_controller_set_loop_mode(player_loop_mode_t mode)
 void player_controller_set_shuffle(bool on)
 {
     player_post_cmd(CMD_SET_SHUFFLE, on ? 1 : 0);
+}
+
+void player_controller_set_shuffle_deterministic(bool on)
+{
+    player_post_cmd(CMD_SET_SHUFFLE_DET, on ? 1 : 0);
 }
 
 void player_controller_save_last_position(void)

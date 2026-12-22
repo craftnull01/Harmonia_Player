@@ -18,6 +18,8 @@ static void     *s_cache         = NULL; /* 当前块缓存（uint16_t* 或 uint
 static bool      s_cache_u16     = false;/* true = 缓存为 uint16_t，false = uint32_t */
 static uint64_t  s_cached_block  = 0;    /* 缓存对应的块索引 */
 static bool      s_cached_valid  = false;/* 缓存是否已生成（首块未生成前为 false） */
+static bool      s_deterministic = true; /* true：仅由块号决定；false：叠加本次启动的随机盐 */
+static uint32_t  s_session_salt  = 0;    /* 非确定性模式的会话盐（每次启动重新生成） */
 
 /* ------------------------------------------------------------------ */
 /* 确定性 PRNG（xorshift32）                                            */
@@ -89,7 +91,11 @@ static void shuffle_cache_set(uint32_t i, uint32_t v)
 static void shuffle_generate_block(uint64_t block_index)
 {
     shuffle_rng_t rng;
-    rng_seed(&rng, shuffle_block_seed(block_index));
+    uint32_t seed = shuffle_block_seed(block_index);
+    if (!s_deterministic) {
+        seed ^= s_session_salt;
+    }
+    rng_seed(&rng, seed);
 
     /* 初始化有序序列 [0, 1, ..., N-1] */
     for (uint32_t i = 0; i < s_count; i++) {
@@ -144,6 +150,29 @@ void shuffle_player_deinit(void)
     s_cache = NULL;
     s_count = 0;
     s_cached_valid = false;
+}
+
+void shuffle_player_set_deterministic(bool on)
+{
+    if (on == s_deterministic) {
+        return;
+    }
+    s_deterministic = on;
+    if (on) {
+        s_session_salt = 0;
+    } else {
+        /* 关闭确定性后换一个本次启动专属的盐；失败时仍由 rng_seed 兜底非零。 */
+        do {
+            s_session_salt = esp_random();
+        } while (s_session_salt == 0);
+    }
+    /* 同一逻辑位置在新序列中对应另一首，必须丢掉上一序列的缓存。 */
+    s_cached_valid = false;
+}
+
+bool shuffle_player_is_deterministic(void)
+{
+    return s_deterministic;
 }
 
 int32_t shuffle_player_get_index_at(uint64_t position)

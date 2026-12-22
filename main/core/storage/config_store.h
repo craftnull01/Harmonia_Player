@@ -415,6 +415,15 @@ bool config_store_get_lyrics(void);
  */
 bool config_store_get_batt_care(void);
 
+/** Harmonia 界面主题（全局键 uitheme）：0=暖纸（默认），1=夜墨。 */
+uint8_t config_store_get_ui_theme(void);
+
+/** 确定性随机（全局键 shufdet）：默认开；关闭后用每次启动生成的会话盐洗牌。 */
+bool config_store_get_shuffle_deterministic(void);
+
+/** 待机表盘风格（全局键 clkstyle）：false=标准作战（默认），true=初号机觉醒。 */
+bool config_store_get_clock_style(void);
+
 /**
  * @brief DAC 过采样滤波器当前选择（原始寄存器值 0x090000；默认 0x02）
  *
@@ -736,6 +745,10 @@ void config_store_set_lyrics(bool on);
  *          ⚠ 只存 NVS：PMU 的 CV 写入由调用方随后调用
  *            battery_set_health_protection()（或开机时 main.c）完成 */
 void config_store_set_batt_care(bool on);
+
+void config_store_set_ui_theme(uint8_t theme);
+void config_store_set_shuffle_deterministic(bool on);
+void config_store_set_clock_style(bool armed);
 
 /**
  * @brief 设置 DAC 过采样滤波器并持久化（全局键 dacfilter，不进槽位）
