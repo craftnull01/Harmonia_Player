@@ -98,6 +98,16 @@ static const char *TAG = "harmonia_ui";
 
 #define ROW_H          53
 #define LIB_ROWS       9
+/*
+ * 曲库正文统一使用 24px NPF 全字库；放大到原 16px 正文的 180%：
+ * 24 * 307 / 256 ≈ 28.8px。transform 不参与 LVGL 排版，因此给标题一个
+ * 按缩放反算的逻辑宽度（216px × 307/256 ≈ 259px），让省略号和滚动
+ * 判定按放大后的实际可见宽度工作。
+ */
+#define LIB_TITLE_FONT_ZOOM    307
+#define LIB_TITLE_VISIBLE_W    260
+#define LIB_TITLE_LAYOUT_W     ((LIB_TITLE_VISIBLE_W * 256) / LIB_TITLE_FONT_ZOOM)
+#define LIB_TITLE_Y            7
 #define SPEC_BARS      26
 #define WAVE_SEGS      24
 /* 中央频谱跟随 33ms 主定时器逐帧刷新；底部波形仍按 220ms 步进。 */
@@ -2395,6 +2405,14 @@ static void lib_refresh_rows(bool reset_scroll)
                 snprintf(tag, sizeof(tag), "音频");
             }
         }
+        /*
+         * 选中行允许横向循环滚动长歌名，其余行固定单行省略。
+         * 只在模式切换时调用 set_long_mode，避免每次滚动刷新都把动画重置。
+         */
+        lv_label_long_mode_t title_mode = selected ? LV_LABEL_LONG_SCROLL_CIRCULAR : LV_LABEL_LONG_DOT;
+        if (lv_label_get_long_mode(s_lib_row_title[slot]) != title_mode) {
+            lv_label_set_long_mode(s_lib_row_title[slot], title_mode);
+        }
         label_set_if_changed(s_lib_row_num[slot], num);
         label_set_if_changed(s_lib_row_title[slot], title);
         label_set_if_changed(s_lib_row_tag[slot], tag);
@@ -2658,6 +2676,7 @@ static void library_open(void)
     lv_obj_remove_flag(drawer, LV_OBJ_FLAG_SCROLLABLE);
 
     const lv_font_t *f_body = harmonia_font_cjk();
+    const lv_font_t *f_title = harmonia_font_content();
     const lv_font_t *f_mono = &font_grid_mono_14;
     /* 页签取代旧“曲库 / 根目录 / 文件夹”路径行，去掉序号且只保留两项。 */
     static const char *const k_tabs[2] = {"文件夹", "全部曲目"};
@@ -2710,8 +2729,17 @@ static void library_open(void)
         lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_event_cb(row, lib_row_cb, LV_EVENT_CLICKED, (void *)(intptr_t)slot);
         s_lib_row_num[slot] = label_make(row, 6, 17, 26, "01", f_mono, HC_MUTED, false, LV_TEXT_ALIGN_LEFT);
-        /* 原路径列已删除，歌曲名/目录名用满 x=36..296 的 260px 宽度。 */
-        s_lib_row_title[slot] = label_make(row, 36, 17, 260, "", f_body, HC_INK, true, LV_TEXT_ALIGN_LEFT);
+        /* 歌曲名/目录名统一 NPF 24px 后放大到 28.8px；逻辑宽度按缩放反算，
+         * 可见范围仍是 x=36..295，右侧保留 8px 间隙给类型/箭头列。 */
+        s_lib_row_title[slot] = label_make(row, 36, LIB_TITLE_Y, LIB_TITLE_LAYOUT_W, "",
+                                            f_title, HC_INK, true, LV_TEXT_ALIGN_LEFT);
+        /* 省略号模式必须先固定单行高度；自动高度永远不会判定为纵向溢出，
+         * LVGL 会把文字换成两行后把末尾省略号裁掉。 */
+        lv_obj_set_height(s_lib_row_title[slot], lv_font_get_line_height(f_title));
+        lv_obj_set_style_transform_pivot_x(s_lib_row_title[slot], 0, 0);
+        lv_obj_set_style_transform_pivot_y(s_lib_row_title[slot], 0, 0);
+        lv_obj_set_style_transform_zoom(s_lib_row_title[slot], LIB_TITLE_FONT_ZOOM, 0);
+        lv_obj_set_style_anim_duration(s_lib_row_title[slot], 5200, 0);
         s_lib_row_tag[slot] = label_make(row, 304, 17, 40, "", f_body, HC_MUTED, true, LV_TEXT_ALIGN_RIGHT);
         deco_rect(row, 0, ROW_H - 1, LIB_LIST_W, 1, HC_SECONDARY, false);
     }
@@ -2894,9 +2922,10 @@ static void lyrics_show_message(const char *msg)
  * 歌词块的中心对齐屏幕中心。切到相邻歌词时仍以 320ms ease-out 滑动；
  * 快速跳转/换歌直接定位，避免跨越多行时的长距离拖尾。
  *
- * 注意：缩放不参与 LVGL 排版，所以字号的 1.5 倍放大统一通过 transform_zoom
- * 完成，并按缩放比例收窄排版宽度；行距也要把缩放后的视觉高度计入，不能只
- * 累加排版高度，否则放大后的相邻行会重叠。换行高度必须等布局刷新后再读。
+ * 注意：各行统一使用 24px NPF 全字库，按视觉字号用 transform_zoom 缩放。
+ * 缩放不参与 LVGL 排版，所以逻辑宽度要按缩放比例反算，行距也要把缩放后的
+ * 视觉高度计入，不能只累加排版高度，否则放大后的相邻行会重叠。换行高度
+ * 必须等布局刷新后再读。
  */
 static void lyrics_render_window(const lyrics_t *lyr, int32_t cur, bool animate)
 {
@@ -2925,24 +2954,23 @@ static void lyrics_render_window(const lyrics_t *lyr, int32_t cur, bool animate)
             lv_obj_remove_flag(lbl, LV_OBJ_FLAG_HIDDEN);
             int d = abs((int)li - (int)cur);
             uint32_t color = HC_MUTED;
-            uint16_t zoom = 338;
+            uint16_t zoom = 225;
             if (d == 0) {
-                /* 原字号整体放大 50%：328→492、256→384、240→360、225→338（四舍五入）。 */
+                /* 统一改用 24px NPF 全字库，换算后仍是原来的视觉字号：
+                 * 30.75 / 24 / 22.5 / 21.1px（相对于 24px 的 zoom 328/256/240/225）。 */
                 color = HC_INK;
-                zoom = 492;
+                zoom = 328;
             } else if (d == 1) {
                 color = 0x5E5D58u;
-                zoom = 384;
+                zoom = 256;
             } else if (d == 2) {
                 color = 0x8C8982u;
-                zoom = 360;
+                zoom = 240;
             }
             row_zoom[j] = zoom;
-            /* 所有字号都大于 1.0x：先收窄排版宽度，放大后的视觉宽度仍落在视口内。 */
-            int32_t label_w = LYR_VIEW_W - 8;
-            if (zoom > 256u) {
-                label_w = label_w * 256 / (int32_t)zoom;
-            }
+            /* 缩放不参与排版：按 zoom 反算逻辑宽度，使各行放大后的可见宽度
+             * 都等于视口宽，字号变化不会带来不同的最大行宽。 */
+            int32_t label_w = (LYR_VIEW_W - 8) * 256 / (int32_t)zoom;
             lv_obj_set_width(lbl, label_w);
             lv_obj_set_x(lbl, (LYR_VIEW_W - label_w) / 2);
             lv_obj_set_style_transform_pivot_x(lbl, label_w / 2, 0);
@@ -3072,6 +3100,7 @@ static void lyrics_open(void)
     lv_obj_add_event_cb(s_overlay, gesture_cb, LV_EVENT_ALL, NULL);
 
     const lv_font_t *f_body = harmonia_font_cjk();
+    const lv_font_t *f_content = harmonia_font_content();
 
     /* 不再保留顶部歌曲信息；整屏视口裁切内部内容，滚动后上下自然滑出屏幕。 */
     lv_obj_t *clip = lv_obj_create(s_overlay);
@@ -3087,7 +3116,7 @@ static void lyrics_open(void)
     lv_obj_remove_flag(s_lyr_scroll, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(s_lyr_scroll, LV_OBJ_FLAG_CLICKABLE);
     for (int j = 0; j < LYR_ROWS; ++j) {
-        lv_obj_t *lbl = label_make(s_lyr_scroll, 4, 0, LYR_VIEW_W - 8, "", f_body,
+        lv_obj_t *lbl = label_make(s_lyr_scroll, 4, 0, LYR_VIEW_W - 8, "", f_content,
                                    HC_MID_GREY, false, LV_TEXT_ALIGN_CENTER);
         /* 长句按视口宽度换行；高度保持 LV_SIZE_CONTENT，由文本与行距自动决定。 */
         lv_label_set_long_mode(lbl, LV_LABEL_LONG_WRAP);

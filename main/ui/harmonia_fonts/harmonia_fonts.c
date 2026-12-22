@@ -40,3 +40,13 @@ const lv_font_t *harmonia_font_num(void)
     harmonia_fonts_init();
     return &s_num_font;
 }
+
+/*
+ * 动态正文统一使用 24px NPF 全字库。
+ * 16px 常用字表只能作为固定 UI 文案的兜底来源，不能和 NPF 24px 混在同一行。
+ */
+const lv_font_t *harmonia_font_content(void)
+{
+    const lv_font_t *full = system_font_get();
+    return (full != NULL) ? full : harmonia_font_cjk();
+}

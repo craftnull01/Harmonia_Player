@@ -948,3 +948,48 @@
   完整固件 `dist/Harmonia_Player_release_full.bin`（16,777,216 B）SHA256
   `F671EDF4E9F62DF8B942656789F40535B93560A17F380A1F50314349AC62854B`，
   打包器9项校验全部 `[OK]`，`.sha256` 同步更新。
+
+### 5.20 曲库与歌词统一全字库，曲库主字号放大 80%（2026-12-23，最终仅 release）
+
+- **根因**：曲库标题和歌词原先使用 `harmonia_font_cjk()`（内嵌 16px 常用字 +
+  NPF 24px fallback）。同一个字符串里，常用字命中内嵌 16px，稍生僻的字命中
+  24px 全字库，造成字号忽大忽小、基线不齐和疑似方框。固定 UI 文案用这条
+  16px 链没有问题，动态歌名/歌词正文必须整段使用同一全字库。
+- **新增字体入口**：`harmonia_fonts.c/.h` 增加 `harmonia_font_content()`，
+  直接返回 `system_font_get()`（24px NPF，缺失时回退旧 CJK 字体）。曲库标题、
+  文件夹名和全屏歌词全部改走该入口，不再允许 16/24px fallback 混排。
+- **曲库标题放大**：`LIB_TITLE_FONT_ZOOM=307` 使 24px NPF 的视觉字号约为
+  28.8px（原主字号 16px 的 180%，即放大 80%）。`transform_zoom` 不参与 LVGL
+  排版，因此把逻辑宽度反算为 `260×256/307=216px`，缩放后视觉宽度仍为约
+  259px；左锚点、`y=7`，可见区域不再碰到行底或右侧类型列。编号与右侧类型
+  标签保持原来的次级信息层级。
+- **截断与滚动**：未选中的曲库标题用 `LV_LABEL_LONG_DOT`。LVGL 的 dots 模式
+  只有在固定高度且内容确实纵向溢出时才会生成 `...`；最初保留自动高度时
+  省略号会被换到不可见下一行。因此标题显式设置
+  `lv_obj_set_height(..., lv_font_get_line_height(f_title))`。选中的当前歌曲
+  切到 `LV_LABEL_LONG_SCROLL_CIRCULAR`，并按 5200ms 周期横向循环显示完整
+  长标题；只在模式变化时调用 `lv_label_set_long_mode`，不因纵向滚动刷新
+  反复重置动画。目录行没有选中态，长目录名同样单行省略。
+- **歌词**：11 行歌词与空状态提示之外的正文改用 NPF 24px。为了保持视觉字号
+  层级，把原 16px 字体的 zoom 492/384/360/338 换算成 NPF 24px 的
+  328/256/240/225，仍约为 30.75/24/22.5/21.1px；逻辑排版宽度统一按
+  `416×256/zoom` 反算，使各档视觉宽度一致、换行位置稳定。320ms 居中滚动
+  与当前/相邻/其它行的颜色层级保持不变。
+- **真机验证**：临时 `HARMONIA_LIB_PROBE`（已彻底清理）通过 LVGL snapshot
+  RLE 与模拟触摸自动打开曲库并切文件夹/歌词截图，日志
+  `build/hs_lib_after2.log`，截图 `build/hs_lib_after2_shots/`。对照基线
+  `build/hs_lib_before2_shots/`：修复后「蔡诗芸」「嗵嗵」「嚣张」等不再
+  出现同词大小字混排；未选中长标题正确以 `...` 截断（全部曲目如
+  `Boy Blu – Sign ...`、`DizzyDizzo(蔡诗...`；文件夹如
+  `勃兰登堡协奏曲（...`）；当前选中第一行在截图中已横向位移显示
+  「hemian Rhapsody」，证明循环滚动启动；全屏歌词各档字体统一，无大小
+  不一或方框，行宽和居中正常。
+- **最终产物**：关闭探针并恢复 `CONFIG_LV_USE_SNAPSHOT` 后重新 release：
+  `build/release/Harmonia_Player.bin` 3,972,432 B（0x3C9D50，app 分区余
+  0x362B0 / 5%），SHA256
+  `7241EE1794F079209FDF3C4B55B2C05B2B088966CC293C686ECCBC32F1134EA3`。
+  通过 COM3 烧录并冷启动验证到 `App started`，首曲仍暂停，无
+  panic/WDT/assert。完整固件 `dist/Harmonia_Player_release_full.bin`
+  （16,777,216 B）SHA256
+  `06D85C56B426F54893DE09A6A12EE9D981C497608D52B10F13D093D3FCB3E81E`，
+  打包器 9 项校验全部 `[OK]`，`.sha256` 已同步。
