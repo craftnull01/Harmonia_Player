@@ -5,7 +5,7 @@
  * Harmonia 系统设置（交互域）
  *
  * 视觉沿用 Harmonia Grid 4.0：暖纸、墨黑 1px 网格、信号橙只标“开/当前值”。
- * 九宫格保持 3×3 固定位置，第 7 格留空；各子页由同一套轻量 LVGL 对象构建，
+ * 九宫格保持 3×3 固定位置，第 7 格为日期时间；各子页由同一套轻量 LVGL 对象构建，
  * 不加载旧版设置菜单。所有状态切换直接调用真实的音频/播放器/蓝牙/显示 API。
  *
  * 注释：这里只做 LVGL 任务内的界面操作；NVS 落盘仍由 config_store 管理。
@@ -73,6 +73,7 @@ typedef enum {
     HS_MODAL_UNLOCK_ON,
     HS_MODAL_ENCLAVE,
     HS_MODAL_BT_LIST,
+    HS_MODAL_BT_SCAN,
     HS_MODAL_THEME_LIST,
     HS_MODAL_CLOCK_LIST,
     HS_MODAL_OPTION_LIST,
@@ -113,6 +114,8 @@ static const char *const k_theme_names[] = { "暖纸", "夜墨" };
 #define HS_THEME_COUNT ((int)(sizeof(k_theme_names) / sizeof(k_theme_names[0])))
 static const char *const k_clock_names[] = { "标准作战", "初号机觉醒" };
 #define HS_CLOCK_COUNT ((int)(sizeof(k_clock_names) / sizeof(k_clock_names[0])))
+#define HS_BT_SCAN_MAX 16
+#define HS_BT_SCAN_PENDING_MS 700u
 
 static hs_palette_t s_pal;
 static uint8_t s_theme_idx = 0;
@@ -133,8 +136,18 @@ static hs_list_kind_t s_list_kind = HS_LIST_LOOP;
 /* 主定时器只更新两个需要异步/周期读硬件的页面，避免销毁正在使用的对象。 */
 static lv_obj_t *s_bt_state_toggle = NULL;
 static int s_bt_shown_on = -1;
+/* 蓝牙搜索弹窗：按 bt_service 的异步结果原地更新，不随每次扫描结果重建对象。 */
+static lv_obj_t *s_bt_scan_status = NULL;
+static lv_obj_t *s_bt_scan_list = NULL;
+static lv_obj_t *s_bt_scan_rows[HS_BT_SCAN_MAX];
+static lv_obj_t *s_bt_scan_names[HS_BT_SCAN_MAX];
+static lv_obj_t *s_bt_scan_rssi[HS_BT_SCAN_MAX];
+static uint32_t s_bt_scan_wait_until = 0;
+static uint32_t s_bt_scan_last_poll = 0;
 static lv_obj_t *s_power_charge_text = NULL;
 static lv_obj_t *s_power_voltage_text = NULL;
+static lv_obj_t *s_bt_pair_value = NULL;
+static int s_bt_pair_shown = -1;
 static uint32_t s_power_last_ms = 0;
 static lv_obj_t *s_time_date_text = NULL;
 static lv_obj_t *s_time_clock_text = NULL;
@@ -166,6 +179,8 @@ enum {
     ACT_AUDIO_UNLOCK,
     ACT_BT_TOGGLE,
     ACT_BT_LIST,
+    ACT_BT_SEARCH,
+    ACT_BT_RESCAN,
     ACT_DISPLAY_OFF,
     ACT_DISPLAY_LYRIC_OFF,
     ACT_DISPLAY_ROTATE,
@@ -179,6 +194,7 @@ enum {
     ACT_TIME_TZ,
     ACT_TIME_FORMAT,
     ACT_BT_DEVICE = 160,
+    ACT_BT_SCAN_DEVICE = 180,
     ACT_THEME_ITEM = 200,
     ACT_CLOCK_ITEM = 220,
     ACT_LIST_ITEM = 300,
@@ -260,6 +276,15 @@ static void hs_scale_item_label(lv_obj_t *label, bool right_anchor)
     lv_obj_set_style_transform_pivot_y(label, 0, 0);
 }
 
+/* 异步扫描期间只在文字真的变化时刷新标签，避免无意义重绘整块区域。 */
+static void hs_label_set_text(lv_obj_t *label, const char *text)
+{
+    if (label == NULL || text == NULL) return;
+    const char *old = lv_label_get_text(label);
+    if (old != NULL && strcmp(old, text) == 0) return;
+    lv_label_set_text(label, text);
+}
+
 static lv_obj_t *hs_hit(lv_obj_t *p, int x, int y, int w, int h,
                         int action, void *extra)
 {
@@ -294,7 +319,7 @@ static void hs_rebuild(void);
 /* 顶栏 / 弹窗                                                                */
 /* ------------------------------------------------------------------------- */
 
-/* 子页统一顶栏。title_y / en_y 可按页面需要微调，其余页保持原基线。 */
+/* 子页统一顶栏。默认与播放页一致：标题略下移、放大 130%，英文副标题紧随其下。 */
 static void hs_header_at(const char *cn, const char *en, int title_y, int en_y)
 {
     lv_obj_t *t = hs_label(s_parent, HS_COL_X, title_y, 330, cn,
@@ -326,7 +351,21 @@ static void hs_header_at(const char *cn, const char *en, int title_y, int en_y)
 
 static void hs_header(const char *cn, const char *en)
 {
-    hs_header_at(cn, en, 7, 45);
+    hs_header_at(cn, en, 13, 47);
+}
+
+/* 弹窗即将销毁时清掉列表引用，防止定时器轮询或点击回调触碰悬空对象。 */
+static void hs_bt_scan_refs_clear(void)
+{
+    s_bt_scan_status = NULL;
+    s_bt_scan_list = NULL;
+    for (int i = 0; i < HS_BT_SCAN_MAX; ++i) {
+        s_bt_scan_rows[i] = NULL;
+        s_bt_scan_names[i] = NULL;
+        s_bt_scan_rssi[i] = NULL;
+    }
+    s_bt_scan_wait_until = 0;
+    s_bt_scan_last_poll = 0;
 }
 
 static void hs_modal_close(void)
@@ -336,6 +375,7 @@ static void hs_modal_close(void)
         s_modal = NULL;
     }
     s_modal_kind = HS_MODAL_NONE;
+    hs_bt_scan_refs_clear();
 }
 
 static lv_obj_t *hs_modal_begin(int w, int h, const char *title)
@@ -884,7 +924,7 @@ static void hs_list_apply(hs_list_kind_t kind, int idx)
 /* 页面：播放                                                                 */
 /* ------------------------------------------------------------------------- */
 
-static void hs_row_text(int y, int h, const char *name, const char *value, int action)
+static lv_obj_t *hs_row_text(int y, int h, const char *name, const char *value, int action)
 {
     lv_obj_t *row = hs_clickable_rect(s_parent, 0, y, HS_W, h, action, NULL);
     lv_obj_t *name_lbl = hs_label(row, 20, (h - 30) / 2, 190, name,
@@ -894,6 +934,7 @@ static void hs_row_text(int y, int h, const char *name, const char *value, int a
                                    harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_RIGHT);
     hs_scale_item_label(value_lbl, true);
     hs_rect(s_parent, HS_COL_X, y + h - 1, HS_W - 2 * HS_COL_X, 1, s_pal.secondary);
+    return value_lbl;
 }
 
 static void hs_toggle_row(int y, int h, const char *name, bool on, int action)
@@ -988,10 +1029,18 @@ static void hs_build_bluetooth(void)
     int count = bt_store_count();
     char val[48];
     snprintf(val, sizeof(val), "%d 台设备  >", count);
-    hs_row_text(144, 54, "配对设备", val, ACT_BT_LIST);
-    hs_label(s_parent, 20, 226, 420,
-             "点击已配对设备可直接回连。\n蓝牙关闭时请先打开蓝牙开关。",
-             harmonia_font_cjk(), s_pal.mid_grey, LV_TEXT_ALIGN_LEFT);
+    s_bt_pair_value = hs_row_text(144, 54, "配对设备", val, ACT_BT_LIST);
+    s_bt_pair_shown = count;
+    if (bt_service_is_enabled()) {
+        hs_row_text(198, 54, "搜索设备", "搜索  >", ACT_BT_SEARCH);
+        hs_label(s_parent, 20, 263, 420,
+                 "点击搜索设备可查找附近设备并配对。\n点击已配对设备可直接回连。",
+                 harmonia_font_cjk(), s_pal.mid_grey, LV_TEXT_ALIGN_LEFT);
+    } else {
+        hs_label(s_parent, 20, 216, 420,
+                 "开启蓝牙后可搜索附近的新设备。\n点击已配对设备可直接回连。",
+                 harmonia_font_cjk(), s_pal.mid_grey, LV_TEXT_ALIGN_LEFT);
+    }
 }
 
 static void hs_show_bt_list(void)
@@ -1029,6 +1078,148 @@ static void hs_show_bt_list(void)
     lv_obj_set_style_text_color(cl, hs_col(s_pal.ink), 0);
     lv_obj_set_style_text_align(cl, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_text(cl, "关闭");
+}
+
+/* 轮询蓝牙扫描状态；只在弹窗仍打开时操作对象，避免快速关闭/重建后的悬空访问。 */
+static void hs_bt_scan_update(bool force)
+{
+    if (s_modal_kind != HS_MODAL_BT_SCAN || s_bt_scan_status == NULL) {
+        return;
+    }
+    uint32_t now = lv_tick_get();
+    if (!force && (uint32_t)(now - s_bt_scan_last_poll) < 200u) {
+        return;
+    }
+    s_bt_scan_last_poll = now;
+
+    bool enabled = bt_service_is_enabled();
+    bool powered_on = enabled && bt_service_power_state() == BT_SVC_POWER_ON;
+    bool waiting = (int32_t)(s_bt_scan_wait_until - now) > 0;
+    int count = 0;
+    char status[80];
+
+    if (!enabled) {
+        snprintf(status, sizeof(status), "蓝牙已关闭");
+    } else if (!powered_on) {
+        /* 扫描命令可能还在蓝牙任务队列中，先把启动阶段与“没有设备”区分开。 */
+        snprintf(status, sizeof(status), "正在启动蓝牙…");
+    } else if (waiting) {
+        snprintf(status, sizeof(status), "正在搜索…（已发现 0 个）");
+    } else {
+        count = bt_service_scan_count();
+        if (count < 0) count = 0;
+        if (count > HS_BT_SCAN_MAX) count = HS_BT_SCAN_MAX;
+        if (bt_service_scan_active()) {
+            snprintf(status, sizeof(status), "正在搜索…（已发现 %d 个）", count);
+        } else if (count == 0) {
+            snprintf(status, sizeof(status), "未发现设备，请让耳机进入配对模式");
+        } else {
+            snprintf(status, sizeof(status), "搜索完成，共 %d 个设备", count);
+        }
+    }
+    hs_label_set_text(s_bt_scan_status, status);
+
+    for (int i = 0; i < HS_BT_SCAN_MAX; ++i) {
+        lv_obj_t *row = s_bt_scan_rows[i];
+        if (row == NULL) continue;
+
+        bt_scan_result_t result;
+        memset(&result, 0, sizeof(result));
+        bool show = powered_on && !waiting && count > 0 && i < count &&
+                    bt_service_scan_get(i, &result);
+        if (show) {
+            hs_label_set_text(s_bt_scan_names[i],
+                              result.name[0] != '\0' ? result.name : "未知设备");
+            char rssi[20] = "";
+            if (result.rssi > -128) {
+                snprintf(rssi, sizeof(rssi), "%d dBm", result.rssi);
+            }
+            hs_label_set_text(s_bt_scan_rssi[i], rssi);
+            lv_obj_remove_flag(row, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+/* 开始或重启一次扫描，并给异步启动留出短暂的空列表过渡期。 */
+static void hs_bt_scan_restart(void)
+{
+    s_bt_scan_wait_until = lv_tick_get() + HS_BT_SCAN_PENDING_MS;
+    s_bt_scan_last_poll = 0;
+    bt_service_scan_start();
+    hs_bt_scan_update(true);
+}
+
+static void hs_show_bt_scan(void)
+{
+    if (!bt_service_is_enabled()) {
+        ui_toast_show("请先开启蓝牙");
+        return;
+    }
+
+    const int w = 380;
+    const int h = 418;
+    const int list_w = w - 24;
+    const int row_w = list_w - 4;
+    lv_obj_t *box = hs_modal_begin(w, h, "搜索设备");
+    s_modal_kind = HS_MODAL_BT_SCAN;
+    s_bt_scan_status = hs_label(box, 18, 50, w - 36, "正在搜索…（已发现 0 个）",
+                                harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_LEFT);
+
+    lv_obj_t *list = lv_obj_create(box);
+    lv_obj_remove_style_all(list);
+    lv_obj_set_pos(list, 12, 78);
+    lv_obj_set_size(list, list_w, 276);
+    lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(list, 0, 0);
+    lv_obj_set_style_pad_all(list, 0, 0);
+    lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(list, LV_DIR_VER);
+    s_bt_scan_list = list;
+
+    /* 预先建好 16 行，扫描期间只改文字与显隐，保证列表滚动位置稳定。 */
+    for (int i = 0; i < HS_BT_SCAN_MAX; ++i) {
+        lv_obj_t *row = hs_clickable_rect(list, 2, i * 46, row_w, 44,
+                                          ACT_BT_SCAN_DEVICE + i, NULL);
+        s_bt_scan_rows[i] = row;
+        lv_obj_t *name = hs_label(row, 8, 10, row_w - 120, "未知设备",
+                                  harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_LEFT);
+        lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+        s_bt_scan_names[i] = name;
+        s_bt_scan_rssi[i] = hs_label(row, row_w - 104, 13, 96, "",
+                                     &lv_font_montserrat_14, s_pal.mid_grey,
+                                     LV_TEXT_ALIGN_RIGHT);
+        hs_rect(row, 8, 43, row_w - 16, 1, s_pal.secondary);
+        lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    const int btn_y = h - 52;
+    lv_obj_t *close = hs_clickable_rect(box, 16, btn_y, 166, 38, ACT_MODAL_CANCEL, NULL);
+    lv_obj_set_style_border_color(close, hs_col(s_pal.ink), 0);
+    lv_obj_set_style_border_width(close, 1, 0);
+    lv_obj_t *cl = lv_label_create(close);
+    lv_obj_remove_style_all(cl);
+    lv_obj_set_size(cl, 166, 24);
+    lv_obj_set_pos(cl, 0, 7);
+    lv_obj_set_style_text_font(cl, harmonia_font_cjk(), 0);
+    lv_obj_set_style_text_color(cl, hs_col(s_pal.ink), 0);
+    lv_obj_set_style_text_align(cl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(cl, "关闭");
+
+    lv_obj_t *again = hs_clickable_rect(box, 198, btn_y, 166, 38, ACT_BT_RESCAN, NULL);
+    lv_obj_set_style_bg_color(again, hs_col(s_pal.orange), 0);
+    lv_obj_set_style_bg_opa(again, LV_OPA_COVER, 0);
+    lv_obj_t *al = lv_label_create(again);
+    lv_obj_remove_style_all(al);
+    lv_obj_set_size(al, 166, 24);
+    lv_obj_set_pos(al, 0, 7);
+    lv_obj_set_style_text_font(al, harmonia_font_cjk(), 0);
+    lv_obj_set_style_text_color(al, hs_col(s_pal.ink), 0);
+    lv_obj_set_style_text_align(al, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(al, "重新搜索");
+
+    hs_bt_scan_restart();
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1372,6 +1563,8 @@ static void hs_rebuild(void)
     hs_modal_close();
     s_bt_state_toggle = NULL;
     s_bt_shown_on = -1;
+    s_bt_pair_value = NULL;
+    s_bt_pair_shown = -1;
     s_power_charge_text = NULL;
     s_power_voltage_text = NULL;
     s_time_date_text = NULL;
@@ -1468,6 +1661,29 @@ static void hs_action_cb(lv_event_t *e)
         } else if (kind == HS_MODAL_ENCLAVE) {
             hs_enter_enclave();
         }
+        return;
+    }
+    if (action >= ACT_BT_SCAN_DEVICE && action < ACT_BT_SCAN_DEVICE + HS_BT_SCAN_MAX) {
+        if (s_modal_kind != HS_MODAL_BT_SCAN || !bt_service_is_enabled()) {
+            return;
+        }
+        int idx = (int)(action - ACT_BT_SCAN_DEVICE);
+        bt_scan_result_t result;
+        memset(&result, 0, sizeof(result));
+        if (!bt_service_scan_get(idx, &result)) {
+            return;
+        }
+        if (bt_store_count() >= BT_STORE_MAX_DEVICES && bt_store_find(result.bda) < 0) {
+            ui_toast_show("最多保存 5 个设备，请先删除一个");
+            return;
+        }
+        const char *name = result.name[0] != '\0' ? result.name : "未知设备";
+        char msg[96];
+        snprintf(msg, sizeof(msg), "正在配对 / %s", name);
+        bt_service_scan_connect(idx);
+        hs_modal_close();
+        hs_rebuild();
+        ui_toast_show(msg);
         return;
     }
     if (action >= ACT_THEME_ITEM && action < ACT_THEME_ITEM + HS_THEME_COUNT) {
@@ -1589,6 +1805,20 @@ static void hs_action_cb(lv_event_t *e)
         return;
     }
     case ACT_BT_LIST: hs_show_bt_list(); return;
+    case ACT_BT_SEARCH: hs_show_bt_scan(); return;
+    case ACT_BT_RESCAN:
+        if (s_modal_kind != HS_MODAL_BT_SCAN) return;
+        if (!bt_service_is_enabled()) {
+            hs_modal_close();
+            hs_rebuild();
+            ui_toast_show("请先开启蓝牙");
+            return;
+        }
+        if (s_bt_scan_list != NULL) {
+            lv_obj_scroll_to_y(s_bt_scan_list, 0, LV_ANIM_OFF);
+        }
+        hs_bt_scan_restart();
+        return;
 
     case ACT_DISPLAY_OFF: hs_show_option_list(HS_LIST_SCREEN_OFF, "屏幕超时"); return;
     case ACT_DISPLAY_LYRIC_OFF: hs_show_option_list(HS_LIST_LYRICS_OFF, "歌词显示超时"); return;
@@ -1631,6 +1861,8 @@ void harmonia_settings_open(lv_obj_t *parent, void (*on_close)(void))
     s_modal_kind = HS_MODAL_NONE;
     s_bt_state_toggle = NULL;
     s_bt_shown_on = -1;
+    s_bt_pair_value = NULL;
+    s_bt_pair_shown = -1;
     s_power_charge_text = NULL;
     s_power_voltage_text = NULL;
     s_theme_idx = config_store_get_ui_theme();
@@ -1655,7 +1887,24 @@ void harmonia_settings_tick(void)
         return;
     }
     if (s_page == HS_PAGE_BLUETOOTH) {
+        int shown = s_bt_shown_on;
         hs_refresh_bt_state(false);
+        /* 开启后3分钟未连接会自动关闭，或用户/系统在别处改变开关意图：
+           页面必须同步隐藏「搜索设备」并退出正在轮询的扫描弹窗。 */
+        if (shown >= 0 && shown != (int)bt_service_is_enabled()) {
+            hs_rebuild();
+            return;
+        }
+        int paired = bt_store_count();
+        if (s_bt_pair_value != NULL && paired != s_bt_pair_shown) {
+            char val[48];
+            snprintf(val, sizeof(val), "%d 台设备  >", paired);
+            lv_label_set_text(s_bt_pair_value, val);
+            s_bt_pair_shown = paired;
+        }
+        if (s_modal_kind == HS_MODAL_BT_SCAN) {
+            hs_bt_scan_update(false);
+        }
     } else if (s_page == HS_PAGE_POWER) {
         hs_refresh_power_values(false);
     } else if (s_page == HS_PAGE_TIME) {
@@ -1672,6 +1921,8 @@ void harmonia_settings_cleanup(void)
     s_modal = NULL;
     s_modal_kind = HS_MODAL_NONE;
     s_bt_state_toggle = NULL;
+    s_bt_pair_value = NULL;
+    s_bt_pair_shown = -1;
     s_power_charge_text = NULL;
     s_power_voltage_text = NULL;
     s_time_date_text = NULL;

@@ -800,3 +800,49 @@
   `.sha256` 同步更新，打包器 9 项校验全部 `[OK]`。该镜像是 5.16 最终版的
   单文件整片烧录产物（0x0 起，包含 bootloader/分区表/app/NPF1 字库，NVS 擦除），
   后续每次改动均按用户要求继续输出同名完整文件而不是只交 app bin。
+
+### 5.17 蓝牙搜索配对与子页顶栏统一（2026-12-22，最终仅 release）
+
+- 设置 → 蓝牙：蓝牙开关开启后新增第三行「搜索设备」（`ACT_BT_SEARCH`），
+  关闭时只保留开关、已配对设备两行和“开启蓝牙后可搜索附近的新设备”的说明。
+  进入搜索时会等待蓝牙协议栈就绪，并留 700ms 异步启动过渡，避免把旧扫描
+  结果或启动中状态误报为“未发现设备”。
+- 搜索弹窗（380×418）标题「搜索设备」：状态行依次显示“正在启动蓝牙…”
+  “正在搜索…（已发现 N 个）”“未发现设备，请让耳机进入配对模式”或
+  “搜索完成，共 N 个设备”；结果列表可纵向滚动，最多预建 16 行，显示设备名
+  与 RSSI（未知 RSSI 留空，空设备名兜底「未知设备」）。底部提供「关闭」与
+  「重新搜索」。`harmonia_settings_tick` 每 200ms 原地更新文字/显隐，不重建
+  弹窗对象；`hs_bt_scan_refs_clear` 在关闭时清空全部行指针，防止悬空访问。
+- 点击结果：先复制当前扫描条目，若设备表已满 5 台且是新设备则提示
+  「最多保存 5 个设备，请先删除一个」并拒绝；否则调用
+  `bt_service_scan_connect(idx)`、关闭弹窗、返回蓝牙页并显示
+  「正在配对 / <设备名>」的全局黑底白字 Toast。配对入表后，蓝牙页的
+  “配对设备 N 台设备”数量由 `harmonia_settings_tick` 动态同步，不必重进页面。
+- 未改动 `bt_service.c` / `bt_store.c` 的扫描和配对实现：复用其 16 条结果、
+  约 12.8s 经典扫描、3 分钟无连接自动关闭以及设备表上限 5 台。蓝牙页的
+  `ACT_BT_TOGGLE` 仍走真实 `bt_service_set_enabled()` / `bt_service_is_enabled()`，
+  并继续用橙底白块 / 墨线墨块的自绘开关。
+- 设置子页左上标题统一：`hs_header()` 改为和播放页相同的
+  `hs_header_at(cn, en, 13, 47)`。播放页原本就是 13/47，其余 8 个设置子页
+  一并采用同一坐标与 130% 中文标题，不再保留旧 y=7/45 样式。
+- 真机验证：临时 `HARMONIA_BTSCAN_PROBE` + 串口 LVGL snapshot RLE 回传
+  （`build/hs_bt_scan_probe2.log`，已从源码全部删除）。真机蓝牙栈从关闭
+  开启后 `power_state=2`；点击搜索的真实扫描从 `active=1, count=0` 到
+  13.043s 后 `active=0, count=0`，对应弹窗显示搜索中与无设备提示。为验证
+  有结果的排版和点击配对，探针临时注入 5 条可识别扫描结果（含长中文名称），
+  截图显示「搜索完成，共 5 个设备」、五行设备名/信号强度和底部两个按钮；
+  点击第一行后 Toast 为「正在配对 / AirPods Pro 2」、弹窗关闭、已配对设备
+  数从 0 变 1。随后清理注入条目并关闭蓝牙，最终 `store=0, enabled=0, power=0`。
+  截图位于 `build/hs_bt_scan_shots2/`（`r8_bluetooth_off/on`、`r8_scan_searching`、
+  `r8_scan_done`、`r8_scan_results`、`r8_pair_toast`、`r8_after_pair`）。
+- 探针清理后重新构建最终 release：`main_ui.c`、`bt_service.c` 已恢复提交版，
+  临时 `CONFIG_LV_USE_SNAPSHOT` 关闭且源码无探针标记；仅
+  `main/ui/harmonia_settings.c` 保留本轮功能。`build/release/Harmonia_Player.bin`
+  3,970,448 B（0x3C9590，app 余量 0x36A70 / 5%），SHA256
+  `A5691F9D4B3BC672EA5248D2D9C3A7ED1670447C0896E6299B91A650AD2327D4`；
+  `idf.py -B build/release -p COM3 flash` 回报 Wrote/Hash of data verified，
+  冷启动 `build/hs_bt_scan_final_boot.log` 到 `App started`，第一首暂停、FLAC
+  打开与 CS43131 初始化正常，无 Guru/panic/WDT/assert。
+- **完整固件**：`dist/Harmonia_Player_release_full.bin`（16,777,216 B），SHA256
+  `c0e165940054d08acdaf216f2a053239132a19ed34bc74197255cf61487f7c8b`；
+  打包器 9 项校验全部 `[OK]`，`.sha256` 同步更新。
