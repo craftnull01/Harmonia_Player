@@ -5,6 +5,8 @@
 #include "core/storage/bt_store.h"
 #include "core/storage/config_store.h"
 #include "core/utils/boot_trace.h"
+#include "core/utils/power_service.h"
+#include "ui/watchface.h"
 
 #include <stdint.h>
 
@@ -30,6 +32,9 @@ void app_ui_create(void)
     ESP_LOGI(TAG, "Create Harmonia Grid UI");
     lv_timer_create(config_notify_timer_cb, CONFIG_NOTIFY_POLL_MS, NULL);
     main_ui_create();
+    watchface_create();
+    /* 无操作超时不再直接熄屏，而是先进入 EVA 表盘锁屏；表盘再管理之后的熄屏。 */
+    power_service_set_auto_off_cb(watchface_request_lock);
     boot_trace_mark("ui-main");
 }
 
