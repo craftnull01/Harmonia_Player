@@ -96,10 +96,6 @@ extern "C" {
  *     ~1.3s），关闭则只认"缓存文件有效"直接进主界面、**跳过指针探针**（换卡
  *     也不额外检查——缓存文件跟着卡走，换卡就是没文件、自然重扫）。
  *     全局键，不进配置槽位。
- *   - 首次开机引导 guide_off（bool，默认**关**=显示，2026-11-30 新增）：
- *     开机流程在进入主界面**之前**显示「快速入门说明」全屏说明页；用户点
- *     「不再提示」后置 1，以后开机直接进主界面并开始播放。点「关闭」不写本键，
- *     下次开机仍会显示。全局键 guideoff，不进配置槽位（设备级偏好）。
  *   - DAC 过采样滤波器 dac_filter（u8，默认 **0x02** = 快速滚降 + 最小相位 +
  *     高通）：设置菜单 →「音频输出」→「过采样滤波器」五档切换（见
  *     core/hardware/audio/cs43131.h 的 cs43131_filter_t 与
@@ -260,7 +256,6 @@ typedef enum {
 #define CONFIG_STORE_LYRICS_DEFAULT       1u  /* 歌词总开关默认开（播放页歌词层 + 切歌解析） */
 #define CONFIG_STORE_BATT_CARE_DEFAULT    0u  /* 电池健康保护默认关（标准 4.2V 满电） */
 #define CONFIG_STORE_AUTO_RESCAN_DEFAULT  1u  /* 自动重扫默认开（开机遍历曲库判断增删） */
-#define CONFIG_STORE_GUIDE_OFF_DEFAULT    0u  /* 首次开机引导默认显示（点「不再提示」后置 1） */
 #define CONFIG_STORE_TIME_24H_DEFAULT     1u  /* 时间显示默认 24 小时制 */
 #define CONFIG_STORE_REMEMBER_POS_DEFAULT 0u  /* 「记住播放位置」默认关（设置 → 播放设置） */
 #define CONFIG_STORE_SEEK_MODE_DEFAULT    0u  /* 进度条模式默认 0 = 绝对定位 */
@@ -344,14 +339,6 @@ bool config_store_get_sleep_awake(void);
  *         卡走，所以换卡天然"没文件 → 重扫"，不需要额外的卡身份比对。
  */
 bool config_store_get_auto_rescan(void);
-
-/**
- * @brief 首次开机引导是否已被「不再提示」永久关闭（全局键 guideoff）
- *
- * false（默认）= 开机流程在创建主界面/开始播放**之前**显示「快速入门说明」；
- * true = 直接进主界面。只有引导页的「不再提示」会写 true，「关闭」只关本次。
- */
-bool config_store_get_guide_off(void);
 
 /** @brief 自动息屏超时（秒，0=不自动息屏；默认 30） */
 uint32_t config_store_get_screen_off_s(void);
@@ -684,14 +671,6 @@ void config_store_set_sleep_awake(bool on);
 
 /** @brief 设置自动重扫开关并持久化（下次开机生效） */
 void config_store_set_auto_rescan(bool on);
-
-/**
- * @brief 设置「首次开机引导不再提示」并持久化（全局键 guideoff，不进槽位）
- *
- * 由引导页的「不再提示」按钮调用（在 LVGL 任务上下文，写 flash 安全）。
- * 只影响下次开机是否显示引导屏，运行期无 UI 回调。
- */
-void config_store_set_guide_off(bool off);
 
 /** @brief 设置自动息屏超时并持久化（秒，自动收敛到 5~3600，0=不自动息屏） */
 void config_store_set_screen_off_s(uint32_t seconds);
