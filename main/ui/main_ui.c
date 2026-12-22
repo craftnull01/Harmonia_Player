@@ -23,6 +23,7 @@
 #include "ui/app.h"
 #include "ui/harmonia_fonts/harmonia_fonts.h"
 #include "ui/harmonia_settings.h"
+#include "ui/harmonia_toggle.h"
 #include "ui/watchface.h"
 
 #include <math.h>
@@ -246,7 +247,7 @@ static lv_obj_t *s_cc_time;
 static lv_obj_t *s_cc_date;
 static lv_obj_t *s_cc_bat;
 static lv_obj_t *s_cc_param_val[3];
-static lv_obj_t *s_cc_state_dot[3];
+static lv_obj_t *s_cc_bt_toggle;
 static int s_cc_bt_on_shown = -1;
 static lv_obj_t *s_cc_bar_lbl[2];
 static lv_obj_t *s_cc_seg[2][20];
@@ -453,9 +454,7 @@ static void overlay_clear_refs(void)
     s_cc_date = NULL;
     s_cc_bat = NULL;
     s_cc_param_val[0] = s_cc_param_val[1] = s_cc_param_val[2] = NULL;
-    for (int i = 0; i < 3; ++i) {
-        s_cc_state_dot[i] = NULL;
-    }
+    s_cc_bt_toggle = NULL;
     s_cc_bt_on_shown = -1;
     s_cc_bar_lbl[0] = s_cc_bar_lbl[1] = NULL;
     for (int i = 0; i < 2; ++i) {
@@ -1618,7 +1617,7 @@ static void cc_cycle_sound_style(void)
     toast_show(msg);
 }
 
-/* 每 33ms 只更新有变化的状态；蓝牙开关方块橙=开、灰=关。 */
+/* 每 33ms 只更新有变化的状态；蓝牙开关沿用统一的橙底白块/空心墨线样式。 */
 static void cc_refresh_status_texts(void)
 {
     if (s_page != PAGE_CONTROL || s_cc_param_val[0] == NULL) {
@@ -1636,7 +1635,7 @@ static void cc_refresh_status_texts(void)
     }
     label_set_if_changed(s_cc_param_val[0], bt_text);
     if (s_cc_bt_on_shown != (int)bt) {
-        lv_obj_set_style_bg_color(s_cc_state_dot[0], cc(bt ? HC_ORANGE : HC_MID_GREY), 0);
+        harmonia_toggle_set_state(s_cc_bt_toggle, bt);
         s_cc_bt_on_shown = (int)bt;
     }
     label_set_if_changed(s_cc_param_val[1], cc_play_mode_text(cc_play_mode_now()));
@@ -1849,17 +1848,19 @@ static void control_open(void)
                           HC_INK, false, LV_TEXT_ALIGN_RIGHT);
     hline(s_overlay, 0, 92, HW);
 
-    /* 3 个快捷格：圆角方块只作状态指示，标题和内容分别是主/次两行。 */
+    /* 3 个快捷格：蓝牙是可开/关的二态项，右上角使用统一滑块；播放模式、音效
+     * 是多选状态，只用文字表达当前值，不再放置容易被误认成复选框的方块。 */
     static const char *const k_param_head[3] = {"蓝牙", "播放模式", "音效"};
     const int px[3] = {0, 153, 306};
     const int pw[3] = {153, 153, 154};
     vline(s_overlay, 153, 92, 85);
     vline(s_overlay, 306, 92, 85);
     hline(s_overlay, 0, 176, HW);
+    s_cc_bt_toggle = harmonia_toggle_create(s_overlay,
+                                            px[0] + pw[0] - HARMONIA_TOGGLE_WIDTH - 17,
+                                            101, bt_service_is_enabled());
     for (int i = 0; i < 3; ++i) {
-        /* 方块 10×10，与 16px 字体的字形中线对齐。 */
-        s_cc_state_dot[i] = deco_rect(s_overlay, px[i] + 10, 103, 10, 10, HC_MID_GREY, false);
-        label_make(s_overlay, px[i] + 26, 99, pw[i] - 32, k_param_head[i], f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
+        label_make(s_overlay, px[i] + 10, 99, pw[i] - 20, k_param_head[i], f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
         /*
          * 第二行是当前参数值，放大到标题的 220%（16px → 35.2px）。
          * LVGL 的 transform 不参与排版，所以控件宽度按 1/2.2 预留：

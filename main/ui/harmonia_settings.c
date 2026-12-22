@@ -32,6 +32,7 @@
 #include "core/utils/power_service.h"
 #include "core/utils/sleep_timer.h"
 #include "ui/harmonia_fonts/harmonia_fonts.h"
+#include "ui/harmonia_toggle.h"
 #include "ui/toast.h"
 #include "ui/watchface.h"
 
@@ -107,8 +108,7 @@ static hs_page_t s_page = HS_PAGE_ROOT;
 static hs_modal_t s_modal_kind = HS_MODAL_NONE;
 
 /* 主定时器只更新两个需要异步/周期读硬件的页面，避免销毁正在使用的对象。 */
-static lv_obj_t *s_bt_state_text = NULL;
-static lv_obj_t *s_bt_state_dot = NULL;
+static lv_obj_t *s_bt_state_toggle = NULL;
 static int s_bt_shown_on = -1;
 static lv_obj_t *s_power_charge_text = NULL;
 static lv_obj_t *s_power_voltage_text = NULL;
@@ -685,9 +685,9 @@ static void hs_toggle_row(int y, int h, const char *name, bool on, int action)
 {
     lv_obj_t *row = hs_clickable_rect(s_parent, 0, y, HS_W, h, action, NULL);
     hs_label(row, 20, (h - 21) / 2, 240, name, harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_LEFT);
-    hs_label(row, 344, (h - 21) / 2, 56, on ? "开" : "关", harmonia_font_cjk(),
-             s_pal.orange, LV_TEXT_ALIGN_RIGHT);
-    hs_rect(row, 414, (h - 22) / 2, 22, 22, on ? s_pal.orange : s_pal.ink);
+    /* 只用开关本身表达状态：橙底白块=开，空心墨线+墨块=关。 */
+    harmonia_toggle_create(row, HS_RIGHT_X - HARMONIA_TOGGLE_WIDTH,
+                           (h - HARMONIA_TOGGLE_HEIGHT) / 2, on);
     hs_rect(s_parent, HS_COL_X, y + h - 1, HS_W - 2 * HS_COL_X, 1, s_pal.secondary);
 }
 
@@ -697,7 +697,7 @@ static void hs_build_playback(void)
     char buf[32];
     hs_row_text(88, 54, "循环模式", hs_loop_name(config_store_get_loop_mode()), ACT_PLAY_LOOP);
     hs_row_text(142, 54, "播放模式", config_store_get_shuffle() ? "随机播放" : "顺序播放", ACT_PLAY_MODE);
-    hs_row_text(196, 54, "确定性随机", s_det_random ? "开" : "关", ACT_PLAY_DET_RANDOM);
+    hs_toggle_row(196, 54, "确定性随机", s_det_random, ACT_PLAY_DET_RANDOM);
     hs_sleep_name(buf, sizeof(buf));
     hs_row_text(250, 54, "睡眠定时", buf, ACT_PLAY_SLEEP);
     hs_label(s_parent, 20, 327, 420,
@@ -743,7 +743,7 @@ static void hs_build_audio(void)
 
 static void hs_refresh_bt_state(bool force)
 {
-    if (s_bt_state_text == NULL || s_bt_state_dot == NULL) {
+    if (s_bt_state_toggle == NULL) {
         return;
     }
     bool on = bt_service_is_enabled();
@@ -751,8 +751,7 @@ static void hs_refresh_bt_state(bool force)
         return;
     }
     s_bt_shown_on = (int)on;
-    lv_label_set_text(s_bt_state_text, on ? "已开启" : "已关闭");
-    lv_obj_set_style_bg_color(s_bt_state_dot, hs_col(on ? s_pal.orange : s_pal.ink), 0);
+    harmonia_toggle_set_state(s_bt_state_toggle, on);
 }
 
 static void hs_build_bluetooth(void)
@@ -760,15 +759,8 @@ static void hs_build_bluetooth(void)
     hs_header("蓝牙", "BLUETOOTH");
     lv_obj_t *row = hs_clickable_rect(s_parent, 0, 88, HS_W, 56, ACT_BT_TOGGLE, NULL);
     hs_label(row, 20, 17, 230, "蓝牙开关", harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_LEFT);
-    s_bt_state_text = hs_label(row, 314, 17, 86, "", harmonia_font_cjk(),
-                               s_pal.orange, LV_TEXT_ALIGN_RIGHT);
-    s_bt_state_dot = lv_obj_create(row);
-    lv_obj_remove_style_all(s_bt_state_dot);
-    lv_obj_set_pos(s_bt_state_dot, 414, 17);
-    lv_obj_set_size(s_bt_state_dot, 22, 22);
-    lv_obj_set_style_bg_opa(s_bt_state_dot, LV_OPA_COVER, 0);
-    lv_obj_remove_flag(s_bt_state_dot, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(s_bt_state_dot, LV_OBJ_FLAG_SCROLLABLE);
+    s_bt_state_toggle = harmonia_toggle_create(row, HS_RIGHT_X - HARMONIA_TOGGLE_WIDTH,
+                                                (56 - HARMONIA_TOGGLE_HEIGHT) / 2, bt_service_is_enabled());
     s_bt_shown_on = -1;
     hs_refresh_bt_state(true);
     hs_rect(s_parent, HS_COL_X, 143, HS_W - 2 * HS_COL_X, 1, s_pal.secondary);
@@ -885,7 +877,7 @@ static void hs_build_power(void)
     if (config_store_get_batt_care()) {
         hs_label(s_parent, 20, 276, 420,
                  "电池健康保护已开启：电量较高时将限制继续充电，\n"
-                 "以延缓电池老化。充电阈值由电池管理硬件统一执行。",
+                 "以延缓电池老化。充电上限由电池管理硬件统一执行。",
                  harmonia_font_cjk(), s_pal.mid_grey, LV_TEXT_ALIGN_LEFT);
     }
 }
@@ -1084,8 +1076,7 @@ static void hs_rebuild(void)
         return;
     }
     hs_modal_close();
-    s_bt_state_text = NULL;
-    s_bt_state_dot = NULL;
+    s_bt_state_toggle = NULL;
     s_bt_shown_on = -1;
     s_power_charge_text = NULL;
     s_power_voltage_text = NULL;
@@ -1158,7 +1149,7 @@ static void hs_action_cb(lv_event_t *e)
         s_theme_idx = next;
         config_store_set_ui_theme(s_theme_idx);
         hs_modal_close();
-        hs_palette_apply();
+        harmonia_theme_reload();
         hs_rebuild();
         if (changed) {
             /* 全屏直绘缓存、对象颜色和字色都在创建时确定；写入配置后短暂展示新设置配色，
@@ -1289,8 +1280,7 @@ void harmonia_settings_open(lv_obj_t *parent, void (*on_close)(void))
     s_page = HS_PAGE_ROOT;
     s_modal = NULL;
     s_modal_kind = HS_MODAL_NONE;
-    s_bt_state_text = NULL;
-    s_bt_state_dot = NULL;
+    s_bt_state_toggle = NULL;
     s_bt_shown_on = -1;
     s_power_charge_text = NULL;
     s_power_voltage_text = NULL;
@@ -1330,9 +1320,7 @@ void harmonia_settings_cleanup(void)
     s_on_close = NULL;
     s_modal = NULL;
     s_modal_kind = HS_MODAL_NONE;
-    s_bt_state_text = NULL;
-    s_bt_state_dot = NULL;
+    s_bt_state_toggle = NULL;
     s_power_charge_text = NULL;
     s_power_voltage_text = NULL;
 }
-

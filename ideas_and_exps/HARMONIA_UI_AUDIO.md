@@ -625,8 +625,8 @@
     调 `lvgl_port_set_display_rotation()` 成功后落盘。若旧配置值不在新列表
     中则先如实显示原值，点击后进入列表第一档。
   - 电源管理：充电状态、电池电压实时读取电池驱动，定时刷新；电池健康保护
-    方块开关实际调用 `battery_set_health_protection()` 并落盘，说明仅打开时
-    显示。
+    开关实际调用 `battery_set_health_protection()` 并落盘，说明仅打开时
+    显示（该开关后续已统一成橙/黑滑块，见 5.14）。
   - 主题与待机时钟：可切换全局“暖纸/夜墨”两套 Harmonia 配色（纸底、次底、
     墨色、弱文字、中间灰、信号橙全部通过主题表取色，主界面画布、控件和
     新设置共用）；切换后保存并延时重启重建，确保静态画布与控件配色一致。
@@ -658,3 +658,50 @@
   panic/WDT/断言，也无任何临时 `@@HS_` 探针输出。验证边界：未做真实手指
   连续点按、未实际执行飞地切换（避免中断当前音频验证）、未插拔耳机验证
   增益物理响度；这些真实硬件动作仍建议后续用耳朵/手持回归。
+
+### 5.14 全界面统一橙黑滑块与完整固件交付（2026-12-22，仅 release）
+
+- 开关视觉按参考图统一：新增 `main/ui/harmonia_toggle.h/.c`，并加入
+  `main/CMakeLists.txt` 的 `MAIN_SRCS_PLAYER`。控件是 35×17 方角轨道，
+  内部 10×10 方角滑块，不使用图片、圆角或阴影。开 = 信号橙实心轨道 +
+  靠右白块；关 = 透明底 + 1px 墨色空心轨道 + 靠左墨块。颜色取
+  `harmonia_theme_color()`，暖纸与夜墨主题都清晰；轨道与滑块为平级子对象，
+  避免 1px 描边改变坐标原点。
+- `harmonia_settings.c` 中四个二态操作全部换成 `harmonia_toggle_create()`：
+  播放页“确定性随机”、音频输出页“解除音量限制”、蓝牙页“蓝牙开关”、
+  电源管理页“电池健康保护”。整行点击热区及真实业务/确认弹窗不变；删掉旧的
+  “开/关”“已开启/已关闭”重复文字和方块。播放/音效/滤波/显示等三档以上选择
+  仍用橙字表示当前值，不伪装成二态开关。
+- `main_ui.c` 控制中心右上蓝牙指示也换成同款滑块，并随 33ms 状态刷新在
+  `harmonia_toggle_set_state()` 更新；蓝牙格仍整格可点。播放模式、音效是多选
+  状态，不是开/关，删除了原来容易被误认作复选框的 10×10 灰色装饰方块，
+  三格标题统一左移到各自 `px+10`。清理了旧的 `s_cc_state_dot[]` 引用。
+- 顺带修正电源管理开启后的说明字：“充电阈值”的“阈”在内置 CJK 点阵子集里
+  字形破损，改为等宽的“充电上限”，仍写清限制充电由电池管理硬件执行。
+- 验证用临时 `HARMONIA_TOGGLE_PROBE`（真实控件事件回放 + LVGL 快照串口回传，
+  全部只用于验证，完成即移除）：第二轮 `build/hs_toggle_probe2.log` 中，
+  确定性随机 0→1→0、解除音量限制 0→确认弹窗→1→0、电池保护 0→1→0、
+  蓝牙 0→1（稳定）→0，以及控制中心蓝牙同轮开/关/复原；`vol=15` 全程未变。
+  动态状态 `@@TP_STATE` 和 16 张 460×460 解码截图（`build/hs_toggle_shots2/`）
+  相互印证：开态橙底白块、关态墨线黑块，位置/间隙与参考一致。此前首轮探针
+  一度用错电源动作号且串口长传输触发自动息屏，修正为动作 44 并在探针中调用
+  `power_service_note_activity()` 后全量通过；测试边界仍是回放控件事件，
+  不是真实手指触摸。
+- 探针清理：把 `main_ui.c` 临时宏/include/整个探针块/定时器入口全部去掉，
+  恢复 `build/release/sdkconfig` 的 `# CONFIG_LV_USE_SNAPSHOT is not set`。
+  release 增量构建成功，最终 `Harmonia_Player.bin` **4,124,400 B（0x3EEEF0）**，
+  SHA256 `1527C93F2E6BDFD4B093207A355F315656FC07C939728403A87D08BF7DB9FFFA`。
+  app 分区用例余 2%，仅剩余既有未用符号告警。COM3 写 0x10000 并校验成功；
+  复位后出现 `audio init done`、`Create Harmonia Grid UI`、`App started`、
+  `power_service ready`，无 panic/WDT，也无任何临时探针输出。
+- **完整固件交付**（用户从本轮起要求以后每次改完都输出）：新增
+  `tools/make_full_firmware.py`，默认读取 release 的 `flasher_args.json`、
+  `partitions.csv` 与 `spiffs/system.npf`，输出 16 MiB
+  `dist/Harmonia_Player_release_full.bin` 和 `.sha256`。镜像在
+  0x2000 bootloader、0x8000 分区表、0x10000 Harmonia_Player.bin、
+  0x600000 NPF1 全字库；自动检查 magic、段边界/重叠/超界、源文件逐字节一致、
+  NVS 清空与 cdrom/coredump 空置、其余全部 0xFF。当前产物 16,777,216 B，
+  SHA256 `CD765C854373129B9FAA43F4A01737C19974F7DDC400AD5783D1934955F87FE3`。
+  已实际用 esptool 从 0x0 整片烧录该镜像（16,777,216 B，hash verified），
+  复位冷启动日志正常出现字体/UI/音频/电源就绪，无 panic/WDT；以后修改后
+  必须重新生成并交付同名完整镜像（整片会清 NVS，SD 卡播放列表不受影响）。
