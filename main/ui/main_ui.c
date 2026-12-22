@@ -35,7 +35,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lvgl.h"
-
 static const char *TAG = "harmonia_ui";
 
 
@@ -61,6 +60,25 @@ static const char *TAG = "harmonia_ui";
 #define HC_MUTED       0xB5B1AAu
 #define HC_MID_GREY    0x77736Du
 #define HC_NEAR_INK    0x4A4844u
+
+/*
+ * 主屏顶栏：格式列变宽以容纳“24bit/176.4kHz”，歌曲列仍留到电量分隔线。
+ * 格式与标题以 1.5 倍显示（16px→24px），底部两行（码率/采样率、TRACK）
+ * 使用同一字体并共用 y=67，做到各自区域底部纵向对齐。
+ */
+#define TOP_FMT_X             10
+#define TOP_FMT_W             118
+#define TOP_FMT_DIVIDER_X     134
+#define TOP_SONG_X            144
+#define TOP_SONG_W            232
+#define TOP_BAT_X             390
+#define TOP_BAT_DIVIDER_X     384
+#define TOP_INFO_MAIN_Y       32
+#define TOP_INFO_DETAIL_Y     67
+#define TOP_INFO_ZOOM         384
+#define TOP_SONG_TEXT_W       ((TOP_SONG_W * 256) / TOP_INFO_ZOOM)
+/* 14px 等宽时间数字放大 30%（256×1.30≈333），以文字中心为缩放锚点。 */
+#define TIME_FONT_ZOOM        333
 
 #define HC565(v) ((uint16_t)(((((uint32_t)(v) >> 16) & 0xF8u) << 8) | \
                              ((((uint32_t)(v) >> 8) & 0xFCu) << 3) | \
@@ -244,7 +262,6 @@ static lv_obj_t *s_lib_tab_lbl[2];
 static lv_obj_t *s_lib_row[LIB_ROWS];
 static lv_obj_t *s_lib_row_num[LIB_ROWS];
 static lv_obj_t *s_lib_row_title[LIB_ROWS];
-static lv_obj_t *s_lib_row_path[LIB_ROWS];
 static lv_obj_t *s_lib_row_tag[LIB_ROWS];
 static int8_t s_lib_row_kind[LIB_ROWS]; /* 0=目录, 1=歌曲 */
 static uint32_t s_lib_row_idx[LIB_ROWS];
@@ -275,8 +292,9 @@ static bool s_lib_scroll_dragging;
 #define LYR_VIEW_W 424
 #define LYR_VIEW_H HH
 #define LYR_CENTER_Y (LYR_VIEW_H / 2)
-#define LYR_ITEM_GAP 16
-#define LYR_WRAP_LINE_SPACE 3
+/* 参考稿要求同一句的中英文仅隔 2px，相邻两句之间留 18px 呼吸感。 */
+#define LYR_ITEM_GAP 18
+#define LYR_WRAP_LINE_SPACE 2
 /* 歌词解析上限为每条原始行 2048 字节；合并双行再留 3 字节分隔符和结尾 NUL。 */
 #define LYR_TEXT_BUF_CAP (LYRICS_LINE_MAX_BYTES * 2 + 4)
 static lv_obj_t *s_lyr_row[LYR_ROWS];
@@ -473,7 +491,6 @@ static void overlay_clear_refs(void)
         s_lib_row[i] = NULL;
         s_lib_row_num[i] = NULL;
         s_lib_row_title[i] = NULL;
-        s_lib_row_path[i] = NULL;
         s_lib_row_tag[i] = NULL;
     }
     s_lib_scroll_track = NULL;
@@ -952,12 +969,12 @@ static void canvas_draw_static(void)
 {
     raw_fill(HC565(HC_PAPER));
     const uint16_t ink = HC565(HC_INK);
-    /* 顶栏已移除：三栏从 y=8 的左上角小标题开始，竖线随标题顶边对齐。 */
+    /* 顶栏三列：列名贴左上角；竖线随更大的字号留出足够宽的格式/歌曲区域。 */
     raw_rect(0, 90, HW, 1, ink);
     raw_rect(0, PROGRESS_SEP_Y, HW, 1, ink);
     raw_rect(0, PLAY_BAR_Y, HW, 1, ink);
-    raw_rect(96, 8, 1, 83, ink);
-    raw_rect(384, 8, 1, 83, ink);
+    raw_rect(TOP_FMT_DIVIDER_X, 8, 1, 83, ink);
+    raw_rect(TOP_BAT_DIVIDER_X, 8, 1, 83, ink);
     /* 底栏为扩展后的播放控制区（x<344）与右侧音量读数。 */
     raw_rect(PLAY_VOL_DIVIDER_X, PLAY_BAR_Y, 1, HH - PLAY_BAR_Y, ink);
     memcpy(s_static_buf, s_canvas_buf, (size_t)HW * HH * sizeof(uint16_t));
@@ -1144,7 +1161,6 @@ static void build_main_screen(lv_obj_t *scr)
 
     const lv_font_t *f_body = harmonia_font_cjk();
     const lv_font_t *f_mono = &font_grid_mono_14;
-    const lv_font_t *f_micro = &font_grid_micro_10;
     const lv_font_t *f_num = harmonia_font_num();
     /* 中文字体只覆盖常用字，f_body 在运行期挂了系统 NPF 兜底以容纳任意歌名。 */
     const lv_font_t *f_icon12 = &lv_font_montserrat_12;
@@ -1153,26 +1169,44 @@ static void build_main_screen(lv_obj_t *scr)
 
     /*
      * 02 三栏歌曲信息：格式 / 歌曲（标题 + TRACK）/ 电量。
-     * 三栏的小标题统一贴各自区域左上角，其余数据在标题下方纵向排齐；
+     * 三栏的小标题统一贴各自区域左上角；格式与歌曲主信息放大 1.5 倍。
+     * 格式详情与 TRACK 放在 y=67 的同一底线上，字号/字体保持一致。
      * 电量只保留百分比，不再显示“已充满/放电中”等状态提示。
      */
-    label_make(s_main, 10, 8, 80, "格式", f_body, HC_MUTED, false, LV_TEXT_ALIGN_LEFT);
-    label_make(s_main, 106, 8, 268, "标题", f_body, HC_MUTED, false, LV_TEXT_ALIGN_LEFT);
-    label_make(s_main, 390, 8, 68, "电量", f_body, HC_MUTED, false, LV_TEXT_ALIGN_LEFT);
+    label_make(s_main, TOP_FMT_X, 8, 80, "格式", f_body, HC_MUTED, false, LV_TEXT_ALIGN_LEFT);
+    label_make(s_main, TOP_SONG_X, 8, 140, "标题", f_body, HC_MUTED, false, LV_TEXT_ALIGN_LEFT);
+    label_make(s_main, TOP_BAT_X, 8, 68, "电量", f_body, HC_MUTED, false, LV_TEXT_ALIGN_LEFT);
 
-    s_lbl_fmt_main = label_make(s_main, 10, 32, 80, "---", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-    s_lbl_fmt_sub = label_make(s_main, 10, 55, 82, "--B --K", f_micro, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-    s_lbl_title = label_make(s_main, 106, 32, 268, "暂无曲目", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
+    s_lbl_fmt_main = label_make(s_main, TOP_FMT_X, TOP_INFO_MAIN_Y, TOP_FMT_W, "---",
+                                f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
+    lv_obj_set_style_transform_zoom(s_lbl_fmt_main, TOP_INFO_ZOOM, 0);
+    lv_obj_set_style_transform_pivot_x(s_lbl_fmt_main, 0, 0);
+    lv_obj_set_style_transform_pivot_y(s_lbl_fmt_main, 0, 0);
+    s_lbl_fmt_sub = label_make(s_main, TOP_FMT_X, TOP_INFO_DETAIL_Y, TOP_FMT_W, "--bit/--kHz",
+                               f_mono, HC_INK, false, LV_TEXT_ALIGN_LEFT);
+    s_lbl_title = label_make(s_main, TOP_SONG_X, TOP_INFO_MAIN_Y, TOP_SONG_TEXT_W, "暂无曲目",
+                             f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
     lv_label_set_long_mode(s_lbl_title, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_style_anim_duration(s_lbl_title, 5200, 0);
-    s_lbl_track = label_make(s_main, 106, 55, 268, "TRACK -- / --", f_mono, HC_NEAR_INK, false, LV_TEXT_ALIGN_LEFT);
-    s_lbl_side_main = label_make(s_main, 390, 32, 68, "--%", &lv_font_montserrat_24, HC_INK, false, LV_TEXT_ALIGN_LEFT);
+    lv_obj_set_style_transform_zoom(s_lbl_title, TOP_INFO_ZOOM, 0);
+    lv_obj_set_style_transform_pivot_x(s_lbl_title, 0, 0);
+    lv_obj_set_style_transform_pivot_y(s_lbl_title, 0, 0);
+    s_lbl_track = label_make(s_main, TOP_SONG_X, TOP_INFO_DETAIL_Y, TOP_SONG_W, "TRACK -- / --",
+                             f_mono, HC_NEAR_INK, false, LV_TEXT_ALIGN_LEFT);
+    s_lbl_side_main = label_make(s_main, TOP_BAT_X, TOP_INFO_MAIN_Y, 68, "--%",
+                                 &lv_font_montserrat_24, HC_INK, false, LV_TEXT_ALIGN_LEFT);
 
     /* 03 频谱区不再显示右下角的频段范围文字，仅保留动态柱状图。 */
 
     /* 04 进度分隔线、波形与时间整组上移 12px；时间在控制栏上方留 16px。 */
     s_lbl_time_cur = label_make(s_main, 18, 328, 100, "0:00", f_mono, HC_INK, false, LV_TEXT_ALIGN_LEFT);
     s_lbl_time_rem = label_make(s_main, 336, 328, 100, "-0:00", f_mono, HC_INK, false, LV_TEXT_ALIGN_RIGHT);
+    lv_obj_set_style_transform_zoom(s_lbl_time_cur, TIME_FONT_ZOOM, 0);
+    lv_obj_set_style_transform_pivot_x(s_lbl_time_cur, 0, 0);
+    lv_obj_set_style_transform_pivot_y(s_lbl_time_cur, 8, 0);
+    lv_obj_set_style_transform_zoom(s_lbl_time_rem, TIME_FONT_ZOOM, 0);
+    lv_obj_set_style_transform_pivot_x(s_lbl_time_rem, 100, 0);
+    lv_obj_set_style_transform_pivot_y(s_lbl_time_rem, 8, 0);
 
     /*
      * 05 播放控制行的三个图标以同一中轴居中；两侧 70px、中央 84px 的
@@ -1198,8 +1232,9 @@ static void build_main_screen(lv_obj_t *scr)
 
     label_make(s_main, 393, 430, 57, "音量", f_body, HC_MUTED, false, LV_TEXT_ALIGN_RIGHT);
 
-    /* 音量读数从右对齐改为占据区域左上角，清掉百分号。 */
-    s_lbl_vol_big = label_make(s_main, 352, 370, 98, "00", f_num, HC_INK, false, LV_TEXT_ALIGN_LEFT);
+    /* 音量数字贴音量区左侧，与下一首按钮共用水平中轴，清掉百分号。 */
+    s_lbl_vol_big = label_make(s_main, 352, PLAY_BTN_CENTER_Y - f_num->line_height / 2, 98, "00",
+                               f_num, HC_INK, false, LV_TEXT_ALIGN_LEFT);
 
     /* 波形触摸寻址热区：事件冒泡到根对象，保证从左侧边缘起手仍可拉出曲库。 */
     lv_obj_t *wave_hit = hit_area(s_main, WAVE_AREA_X, WAVE_AXIS_Y - 16, 436, 36, NULL, NULL);
@@ -1259,15 +1294,22 @@ static void main_refresh_texts(const rtc_time_t *rt, bool rtc_ok)
     uint32_t sr = st->has_song ? mp3_player_get_sample_rate() : 0u;
     uint32_t bits = st->has_song ? mp3_player_get_bits_per_sample() : 0u;
     if (sr > 0u && bits > 0u) {
-        if ((sr % 1000u) == 0u) {
-            snprintf(buf, sizeof(buf), "%uB %uK", (unsigned)bits, (unsigned)(sr / 1000u));
+        uint32_t rem = sr % 1000u;
+        if (rem == 0u) {
+            snprintf(buf, sizeof(buf), "%ubit/%ukHz", (unsigned)bits, (unsigned)(sr / 1000u));
         } else {
-            snprintf(buf, sizeof(buf), "%uB %u.%uK", (unsigned)bits,
-                     (unsigned)(sr / 1000u), (unsigned)((sr % 1000u) / 100u));
+            /* 保留真实采样率的十进制位，去掉末尾的零：44.1、22.05、11.025kHz。 */
+            char frac[4];
+            snprintf(frac, sizeof(frac), "%03u", (unsigned)rem);
+            for (int i = 2; i > 0 && frac[i] == '0'; --i) {
+                frac[i] = '\0';
+            }
+            snprintf(buf, sizeof(buf), "%ubit/%u.%skHz", (unsigned)bits,
+                     (unsigned)(sr / 1000u), frac);
         }
         label_set_if_changed(s_lbl_fmt_sub, buf);
     } else {
-        label_set_if_changed(s_lbl_fmt_sub, "--B --K");
+        label_set_if_changed(s_lbl_fmt_sub, "--bit/--kHz");
     }
 
     char vbuf[8];
@@ -2037,7 +2079,7 @@ static void lib_refresh_rows(bool reset_scroll)
         }
         lv_obj_remove_flag(row, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_pos(row, 0, (int32_t)(local * ROW_H));
-        char num[16], title[196], pathbuf[160], tag[16];
+        char num[16], title[196], tag[16];
         bool selected = false;
         if (s_lib_tab_idx == 0) {
             uint32_t di = first + (uint32_t)slot;
@@ -2047,8 +2089,7 @@ static void lib_refresh_rows(bool reset_scroll)
             const char *dn = (de != NULL) ? playlist_get_string(de->name_str) : "";
             snprintf(num, sizeof(num), "%02u", (unsigned)(di + 1u));
             playlist_song_display_name(dn, title, sizeof(title));
-            /* 目录行只保留名称、父路径列中的“文件夹”类型字样不再显示。 */
-            pathbuf[0] = '\0';
+            /* 目录行只保留名称和进入箭头，右侧类型字样不再显示。 */
             snprintf(tag, sizeof(tag), ">");
         } else {
             uint32_t gi = start + first + (uint32_t)slot;
@@ -2056,11 +2097,9 @@ static void lib_refresh_rows(bool reset_scroll)
             s_lib_row_idx[slot] = gi;
             const playlist_song_entry_t *se = playlist_song_at(gi);
             const char *raw = (se != NULL) ? playlist_get_string(se->name_str) : "";
-            const char *parent = (se != NULL) ? playlist_get_string(se->path_str) : "";
             selected = s_status.has_song && gi == s_status.cur_global;
             snprintf(num, sizeof(num), "%02u", (unsigned)(gi + 1u));
             playlist_song_display_name(raw, title, sizeof(title));
-            snprintf(pathbuf, sizeof(pathbuf), "%s", parent[0] ? parent : "/");
             const char *dot = strrchr(raw, '.');
             if (dot != NULL && dot[1] != '\0') {
                 snprintf(tag, sizeof(tag), "%s", dot + 1);
@@ -2070,13 +2109,11 @@ static void lib_refresh_rows(bool reset_scroll)
         }
         label_set_if_changed(s_lib_row_num[slot], num);
         label_set_if_changed(s_lib_row_title[slot], title);
-        label_set_if_changed(s_lib_row_path[slot], pathbuf);
         label_set_if_changed(s_lib_row_tag[slot], tag);
         lv_obj_set_style_bg_color(row, cc(selected ? HC_INK : HC_PAPER), 0);
         lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
         lv_obj_set_style_text_color(s_lib_row_title[slot], cc(selected ? HC_PAPER : HC_INK), 0);
         lv_obj_set_style_text_color(s_lib_row_num[slot], cc(selected ? HC_ORANGE : HC_MUTED), 0);
-        lv_obj_set_style_text_color(s_lib_row_path[slot], cc(selected ? HC_MUTED : HC_MID_GREY), 0);
         lv_obj_set_style_text_color(s_lib_row_tag[slot], cc(selected ? HC_ORANGE : HC_MUTED), 0);
     }
     if (s_lib_empty != NULL) {
@@ -2385,8 +2422,8 @@ static void library_open(void)
         lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_event_cb(row, lib_row_cb, LV_EVENT_CLICKED, (void *)(intptr_t)slot);
         s_lib_row_num[slot] = label_make(row, 6, 17, 26, "01", f_mono, HC_MUTED, false, LV_TEXT_ALIGN_LEFT);
-        s_lib_row_title[slot] = label_make(row, 36, 17, 170, "", f_body, HC_INK, true, LV_TEXT_ALIGN_LEFT);
-        s_lib_row_path[slot] = label_make(row, 214, 17, 86, "", f_body, HC_MID_GREY, true, LV_TEXT_ALIGN_LEFT);
+        /* 原路径列已删除，歌曲名/目录名用满 x=36..296 的 260px 宽度。 */
+        s_lib_row_title[slot] = label_make(row, 36, 17, 260, "", f_body, HC_INK, true, LV_TEXT_ALIGN_LEFT);
         s_lib_row_tag[slot] = label_make(row, 304, 17, 40, "", f_body, HC_MUTED, true, LV_TEXT_ALIGN_RIGHT);
         deco_rect(row, 0, ROW_H - 1, LIB_LIST_W, 1, HC_SECONDARY, false);
     }
@@ -2420,6 +2457,79 @@ static void library_open(void)
 /* ------------------------------------------------------------------ */
 /* 全屏歌词                                                            */
 /* ------------------------------------------------------------------ */
+/*
+ * 参考 G:\歌词分行.txt：同一句里先出现拉丁字母、随后出现汉字时，在首个汉字前
+ * 断行；若前面还留着空格或“/”“|”，断行时一并去掉。没有汉字的纯英文、以及
+ * 纯中文仍保持原样。这里用 UTF-8 解码后的码点判断汉字，避免把其它三字节字符
+ * 当成汉字误拆。
+ */
+static size_t lyrics_bilingual_split_pos(const char *src, size_t len)
+{
+    bool has_latin = false;
+    size_t i = 0;
+    while (i < len) {
+        unsigned char c = (unsigned char)src[i];
+        if (c < 0x80u) {
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+                has_latin = true;
+            }
+            ++i;
+            continue;
+        }
+        size_t char_len = 0;
+        uint32_t cp = 0;
+        if ((c & 0xE0u) == 0xC0u) {
+            char_len = 2u;
+            cp = (uint32_t)(c & 0x1Fu);
+        } else if ((c & 0xF0u) == 0xE0u) {
+            char_len = 3u;
+            cp = (uint32_t)(c & 0x0Fu);
+        } else if ((c & 0xF8u) == 0xF0u) {
+            char_len = 4u;
+            cp = (uint32_t)(c & 0x07u);
+        } else {
+            ++i;
+            continue;
+        }
+        if (i + char_len > len) {
+            break;
+        }
+        bool valid = true;
+        for (size_t k = 1; k < char_len; ++k) {
+            unsigned char cc = (unsigned char)src[i + k];
+            if ((cc & 0xC0u) != 0x80u) {
+                valid = false;
+                break;
+            }
+            cp = (cp << 6) | (uint32_t)(cc & 0x3Fu);
+        }
+        if (!valid) {
+            ++i;
+            continue;
+        }
+        bool han = (cp >= 0x3400u && cp <= 0x4DBFu) || (cp >= 0x4E00u && cp <= 0x9FFFu);
+        if (has_latin && han) {
+            return i;
+        }
+        i += char_len;
+    }
+    return SIZE_MAX;
+}
+
+static size_t lyrics_copy_sanitized(char *out, size_t n, size_t cap,
+                                    const char *src, size_t len)
+{
+    for (size_t i = 0; i < len && n + 1u < cap; ++i) {
+        char ch = src[i];
+        if (ch == '\r' || ch == '\n' || ch == '\t') {
+            ch = ' ';
+        }
+        out[n++] = ch;
+    }
+    out[n] = '\0';
+    return n;
+}
+
 static void lyrics_entry_text(const lyrics_t *lyr, const lyrics_line_t *line, char *out, size_t cap)
 {
     if (out == NULL || cap == 0u) {
@@ -2431,30 +2541,37 @@ static void lyrics_entry_text(const lyrics_t *lyr, const lyrics_line_t *line, ch
     }
     size_t n = 0;
     if (line->len_line1 > 0u) {
+        const char *src = lyr->text + line->off_line1;
         size_t len = line->len_line1;
-        if (len > cap - 1u) {
-            len = cap - 1u;
+        size_t split = lyrics_bilingual_split_pos(src, len);
+        size_t head_len = (split == SIZE_MAX) ? len : split;
+        if (split != SIZE_MAX || line->len_line2 > 0u) {
+            while (head_len > 0u && (src[head_len - 1u] == ' ' ||
+                                     src[head_len - 1u] == '/' ||
+                                     src[head_len - 1u] == '|')) {
+                --head_len;
+            }
         }
-        memcpy(out, lyr->text + line->off_line1, len);
-        n = len;
+        n = lyrics_copy_sanitized(out, n, cap, src, head_len);
+        if (split != SIZE_MAX && n + 1u < cap) {
+            out[n++] = '\n';
+            out[n] = '\0';
+            n = lyrics_copy_sanitized(out, n, cap, src + split, len - split);
+        }
     }
-    if (line->len_line2 > 0u && n + 2u < cap) {
-        out[n++] = ' ';
-        out[n++] = '/';
-        out[n++] = ' ';
-        size_t len = line->len_line2;
-        if (len > cap - 1u - n) {
-            len = cap - 1u - n;
+    if (line->len_line2 > 0u) {
+        /* 显式翻译行无条件另起一行；不再二次扫描，避免把“QQ音乐…”拆坏。 */
+        while (n > 0u && (out[n - 1u] == ' ' || out[n - 1u] == '/' || out[n - 1u] == '|')) {
+            --n;
         }
-        memcpy(out + n, lyr->text + line->off_line2, len);
-        n += len;
+        out[n] = '\0';
+        if (n > 0u && n + 1u < cap) {
+            out[n++] = '\n';
+            out[n] = '\0';
+        }
+        n = lyrics_copy_sanitized(out, n, cap, lyr->text + line->off_line2, line->len_line2);
     }
     out[n] = '\0';
-    for (size_t i = 0; i < n; ++i) {
-        if (out[i] == '\r' || out[i] == '\n' || out[i] == '\t') {
-            out[i] = ' ';
-        }
-    }
 }
 
 static void lyrics_scroll_anim_exec(void *var, int32_t v)
