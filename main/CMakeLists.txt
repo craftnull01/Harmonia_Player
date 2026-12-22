@@ -76,6 +76,7 @@ set(MAIN_SRCS_PLAYER
     "core/hardware/boot_reason.c"
     "core/hardware/pldata.c"
     "core/hardware/audio/audio.c"
+    "core/hardware/audio/harmonia_spectrum.c"  # 无锁 PCM 观测 + UI 侧 26 段频谱分析
     "core/hardware/audio/resampler.c"
     "core/hardware/audio/bt_audio.c"
     "core/hardware/audio/bt_a2dp_encoder.c"  # A2DP Source 应用层 SBC/AAC 编码（external codec）
@@ -114,11 +115,19 @@ set(MAIN_SRCS_PLAYER
     "ui/bt_settings.c"
     "ui/bt_quick_panel.c"
     "ui/boot_flow.c"
+    "ui/boot_guide.c"              # 首次开机「快速入门说明」（开机流程的一屏，确认后才进主界面）
     "ui/clock_display.c"
     "ui/clock_text.c"
     "ui/dir_list.c"
     "ui/key_handler.c"
     "ui/list_common.c"
+    # Harmonia 中文界面的小字号字库：CJK 16 / 数字 48 / 等宽 14 / 微型 10。
+    # 字库只占 Flash，不占内部 RAM；显示时由 LVGL 从映射地址取位图。
+    "ui/harmonia_fonts/font_grid_cjk_16.c"
+    "ui/harmonia_fonts/font_grid_num_48.c"
+    "ui/harmonia_fonts/font_grid_mono_14.c"
+    "ui/harmonia_fonts/font_grid_micro_10.c"
+    "ui/harmonia_fonts/harmonia_fonts.c"
     "ui/main_ui.c"
     "ui/now_playing.c"
     "ui/now_playing_lyrics.c"      # 正在播放页歌词层（渐变/滚动/显隐判断）

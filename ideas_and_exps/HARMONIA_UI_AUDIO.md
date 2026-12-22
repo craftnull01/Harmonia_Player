@@ -1,0 +1,372 @@
+# Harmonia Grid 4.0：交互 UI、渲染隔离与音频优先
+
+> 2026-12-22 起本工程只构建、烧录和交付 release 固件，不再输出 debug 固件；
+> 下文 §5 中早期 debug 记录仅作为历史验证留档。
+
+## 1. 工程来源与边界
+
+- 目标工程：`G:\work\Harmonia_Player`。开始实施时该目录为空，因此从
+  `G:\work\fake-pod-nano-new` **按实际构建依赖选择性复制**，再在副本上改造；
+  没有整目录复制源工程，也没有修改源工程源码。
+- 实际复制的构建输入：`main/`、`components/`、`patches/`、`managed_components/`、
+  `CMakeLists.txt`、`partitions.csv`、`sdkconfig.defaults*`、`dependencies.lock`、
+  `idfc_buildconfig.json`、`LICENSE` 和运行时全字库 `spiffs/system.npf`。
+  没有复制源工程的 `.git/`、`assets/`、`tools/`、`doc/`、`related_project/`、
+  `build/`、现成日志等。
+- 新界面与新频谱模块均为本工程代码；`G:\theme.txt` 仅作为视觉与交互示意，
+  其中的静态假数据、占位回调和控件频繁改坐标的写法没有照搬。
+- 本工程没有 `.idfc` 配置，本机实际可用的工具链入口是
+  `G:\work\esp\activate-idf.ps1`（ESP-IDF 6.1 / esp32s31），因此用该环境中的
+  `idf.py` 直接构建。输出目录为 `build/verify`（debug）与 `build/release`。
+
+## 2. 交互界面
+
+### 2.1 主界面
+
+- 460×460 AMOLED，暖纸底 `#EDEBE7`、次级灰 `#DCD8D0`、墨黑 `#131211`、
+  信号橙 `#F04E1F`、`#B5B1AA` 等辅助灰；橙色只出现在频谱峰值帽、波形播放头、
+  当前歌词标记等焦点。
+- 顶部不再保留播放状态带、工业网格装饰标题和条形电量；信息行改为「格式 /
+  歌曲 / 电量」三格。中格加宽到 268px，曲名去掉扩展名，第二行显示
+  `TRACK 当前序号 / 目录曲目数`，不再显示目录名；超长标题用 5.2s 横向循环滚动。
+  右格改为电量盘面：大号百分比加「已充满 / 充电中 / 放电中 / 待机中 / 未就绪」，
+  复用原电池计状态，不改变供电策略。
+- 26 根频谱柱与 7px 橙色峰值帽整体上移，删除右上角「频谱 / 26 段」说明；
+  24 段波形进度与播放头、时间读数随之上移。底栏控制区从 y=384 上移到 y=368，
+  控制图标由 24/32/24px 放大到 32/38/32px（中间约大 19%），三块命中区同步扩大；
+  删除下一首右侧的 CS43131 采样文案，滤波、增益与大号音量仍在底栏显示。
+- 底栏播放控制调用真实 `player_controller` / `mp3_player`。波形触摸区域用于
+  进度寻址；原「盘面」上的循环/随机触控入口随盘面改为电量而移除。
+
+### 2.2 手势与页面
+
+- 主界面边缘手势：上缘（y<40）下滑 → 控制中心；左缘（x<40）右滑 → 曲库抽屉；
+  下缘（y>420）上滑 → 全屏歌词。沿对应方向移动 6px 且该方向分量大于另一轴才
+  开始拖动；越过方向阈值后才创建浮层，避免按下即误建整页对象。
+- 三个浮层共用抽屉状态机，行程 `SHEET_TRAVEL=460px`（progress 0=完全收起，
+  460=完全展开）。展开/收回都只用 `lv_obj_set_pos` 平移覆盖层，不销毁重建子树，
+  不重排控件；打开期间下层播放页保持可见，控制中心为不透明纸色、曲库和歌词为
+  可露出播放页的半透明/分区覆盖。覆盖层根对象可点击并接手势，所有子对象设置
+  `LV_OBJ_FLAG_EVENT_BUBBLE`，让根能在任意子对象上识别手势。
+- 跟手：越过阈值后调用 `lv_indev_wait_release()` 接管本次按压，LVGL 在持续按住
+  期间暂停派发 PRESSING/滚动；33ms 主定时器用 `lv_indev_get_point()` 读实时触点、
+  用 `lv_indev_get_state()` 发现松手。拖动位移 1:1 映射到 progress，手指反向拖动
+  时同一条路径回退，滑出边界夹紧。`RELEASED`/`PRESS_LOST` 到达时先补采样最后
+  触点位置，避免比实际手指位置少几像素；随后由 `sheet_drag_finish()` 做松手判定。
+- 松手阈值：从主屏正向打开仍看已展开 progress，超过 130px 用 180ms `ease_out`
+  展开，否则 180ms 回退关闭；已展开浮层反向收回看推回量 `460-progress`，超过
+  115px 用 180ms 收回，**恰好 115px 或更小则用 160ms 弹回完全展开**。反向拖动
+  途中反向推回会实时增大 progress，推回量重新落回 115px 以内松手仍会弹回，形成
+  可逆的双向跟手。控制中心与歌词的反向边缘 55px 只需 3px 同向位移起手。曲库
+  自 2026-12-22 的改版起改为只允许从右侧露出的 404..460 区域左滑收回，抽屉内
+  （x<404）与左侧起手的横滑不再触发关闭，点击露出区也不关闭。吸附动画期间整段
+  按压被吞掉，防止落点误触移动中的控件。
+- 控制中心：大号时钟/日期/电量，亮度与音量滑块（真实 `display_set_brightness`/
+  音频音量），蓝牙/输出档位/滤波状态，睡眠定时、输出、耳机安全区、待机表盘等
+  分区；右上角不再有「关闭」按钮，任意位置（含标题、滑条、功能格）上滑即可
+  跟手收回。滑条先判方向：横向优先归音量/亮度拖动，竖向让给抽屉收回；轻触
+  滑条仍在抬手时按触点位置设值。四角的功能格/参数格点击与原有行为保留。
+- 曲库抽屉：只保留「文件夹 / 全部曲目」两标签，默认进入全部曲目；删除顶部
+  路径标题与前导编号、删除播放列表及轮询，列表整体上移并加宽。每行仍显示原有
+  序号、标题、目录、格式；列表只维护 9 个可见槽位，滚动时复用行对象。右侧
+  增加自定义滚动条与按实际数据动态生成的拼音首字母索引（最多 18 项、`#` 归尾），
+  可拖滑块/槽、按住或拖动字母轨定位到分组首项，列表滚动时滚条和当前字母同步。
+  点歌曲仍先收抽屉再切歌；关闭手势仅限右侧露出的抽屉外区域左滑。
+- 全屏歌词：7 行窗口按 320ms `ease_out` 居中滚动，当前行墨黑放大到约 1.28 倍，
+  相邻行逐级缩小变浅，两侧只保留短橙准星；上方改显示「歌曲名 - 歌手」（元数据
+  不足时回退文件名，不把目录名当歌手；无歌曲时显示占位），删除底部「下滑返回」、
+  点击返回入口与右侧进度条/滚动条。上/下游数据仍来自 `lyrics` 模块，打开/关闭
+  Lyrics 屏幕超时唤醒锁的逻辑不变；任意位置下滑收回仍保留。
+- 设置九宫格：安全飞地（USB / 声卡模式）、数字滤波、音量解锁、蓝牙连接、
+  时间格式、电池保护、歌词显示、睡眠定时、返回播放。解除音量限制使用纸色确认框，
+  确认后先静音保护听力。
+- 安全飞地：先保存播放位置和待办配置、停 DAC 音频，再通过现有
+  `fw_switch_to_inner()` 写 RTC 一次性请求位进入原里世界（USB 传歌 / USB 声卡）；
+  失败则恢复音频并提示「安全飞地 / 时钟不可用」，成功则显示重启过渡并重启。
+  没有把蓝牙接收/UAC 功能硬塞进表世界，也没有削弱原有回切路径。
+- 待机表盘：点按进入/退出息屏的薄包装复用 `power_service`；表盘仅作视觉展示，
+  仍由原有电源策略负责真实节能。
+
+## 3. 渲染与音频隔离
+
+### 3.1 音频解码/播放优先级
+
+- `main/core/hardware/audio/mp3_player.c` 中播放任务优先级从 `9` 提高到
+  `configMAX_PRIORITIES - 1`，高于 LVGL、UI 辅助任务、`deep_worker` 等；
+  仍固定在 Core1。解码/播放任务只在 SD 读、I2S 写或 DMA 等待时阻塞，不忙等。
+- Harmonia 原有硬约束是 LVGL 固定 Core0、解码/封面固定 Core1。`隔离.txt`
+  中“Core0 音频 / Core1 UI”和 `-2` 优先级是举例；本工程保留原分核与外设
+  初始化约定，不盲目交换核号，隔离目标仍由独立物理核 + 最高业务优先级保证。
+
+### 3.2 频谱数据通路
+
+- 新增 `main/core/hardware/audio/harmonia_spectrum.c/.h`。
+- 在 `audio_pcm_write()` 的任何输出/DSP 分支之前调用
+  `harmonia_spectrum_push_pcm(samples, frames)`，因此 DAC 与蓝牙通路看到同一份
+  解码后 PCM；它不改变音频写入时序、音量/EQ 结果或返回码。
+- 音频任务只做：左右声道混成单声道写入 512 点环形缓冲；以奇数/偶数发布序号
+  保护地复制最新 512 点镜像（2KB）。没有 FFT、动态分配、锁、日志或 LVGL 调用。
+- FFT 由 LVGL 的 33ms 主定时器调用 `main_update_dynamic()` →
+  `harmonia_spectrum_copy()` → `harmonia_spectrum_analyze()` 完成，每拍检查一次；
+  序号不一致时本拍跳过并沿用旧柱高，音频尚未产生新采样时保持静默占位柱。
+  512 点 Hann 窗基 2 FFT，映射到 40Hz–16kHz 对数的 26 段（−54dBFS…−6dBFS
+  映射到 0…100），仅在采样 epoch 改变时重算。
+- FFT 的 re/im/窗函数/正余弦表共约 8KB 放 PSRAM ext BSS，UI 采样镜像
+  `s_pcm_snapshot[512]` 也放 PSRAM；不占 12KB LVGL 任务栈或内部 DMA RAM。
+
+### 3.3 显示更新策略
+
+- 主界面静态骨架、普通频谱、波形、峰值帽直接写两块 64B 对齐的 PSRAM
+  RGB565 全屏缓冲：`s_canvas_buf` 供 LVGL canvas，`s_static_buf` 保存无动态
+  元素底图，各 460×460×2=423,200B。动态绘制前只从底图恢复目标矩形，再通过
+  `lv_obj_invalidate_area()` 失效真实变化的区域（频谱区/波形区），不再对
+  26×2 个峰值/柱对象每帧 `lv_obj_set_pos/set_size`。本轮没有新增第三块频谱
+  专用帧缓冲（否则还会多占约 154KB PSRAM）：将参考稿的独立频谱画布等价映射为
+  全屏画布上的局部 428×180 物理像素区，直接绘制并只失效该区。
+- 主界面 UI 主定时器 33ms 一拍，但状态文本最多 10Hz 更新、电量读取限 2Hz，
+  且数字/字符串用 `label_set_if_changed` 去重；频谱每拍读取最新 PCM 快照，
+  只有柱高或峰值帽的**像素高度**变化才恢复底图并重绘 428×180 频谱区。
+- 底部波形/播放头仍按 `VIZ_STEP_MS=220` 门槛步进（33ms 拍下实际约 231ms /
+  4.3Hz）；33ms 定时器本身不暂停，触控、按钮、Toast 和状态文字保持原响应。
+  切歌、播放切换、波形寻址和返回主界面会置 `s_wave_force`，让新波形在下一拍
+  立即绘制。音频解码/播放任务与优先级未因本轮频谱升级而改动。
+- 中央频谱按 `G:\波形图.txt` 重写为 Q4 定点（×16）：分析输出的 raw 0…100
+  先映射为像素目标 `target_q4=((raw*158)/100+4)<<4`（4…162px，raw 上限 100）；
+  每拍 `diff=target_q4-cur`，上升 `cur+=(diff*7)>>4`（差值仅 1 个 Q4 单位时
+  至少走 1，避免右移归零导致柱顶永久差 1px），回落 `cur+=(diff*3)>>4` 且不
+  越过目标。橙色峰值帽使用独立 `s_spec_cap_q4[]` 与重力速度
+  `s_spec_cap_vel_q4[]`：若 `cur>=cap` 则 `cap=cur` 且速度清零；否则
+  `vel+=3; cap-=vel; if (cap<cur) cap=cur;`。柱高/帽高都取 `>>4` 的整像素；
+  26 根柱位于局部区域 x=18+i×16.5（取整），宽 11，底边 y=290，帽高 7、
+  与柱顶间隔 10px 并夹在频谱区顶边 y=112 以下。没有播放/暂停时 raw 目标为 0，
+  仍会按参考稿保留 4px 最低柱；峰值帽下落与柱体回落相互独立。
+- 曲库虚拟列表固定 9 行槽位；各浮层在打开时创建、切换/关闭时销毁；
+  `overlay_clear_refs()` 清掉所有缓存指针，避免悬空对象访问。
+- 歌词显示修复：`lyrics_update()` 原先在 `lyrics_view_lock()` 持有的非递归
+  mutex 内再调用会取同一把锁的 `lyrics_get_state()`，打开歌词会死锁。
+  现在先在锁外取 `state`，锁内只读当前歌词、行号与复制文本，并把
+  `last_state` 纳入刷新条件，覆盖取状态与加锁之间切歌的竞态。
+
+## 4. 实际修改文件
+
+| 文件 | 作用 |
+|---|---|
+| `main/ui/main_ui.c` | 新增 Harmonia Grid 4.0 全部界面、手势、真实数据/控制接线、歌词死锁修复、中文文案；频谱改为 33ms Q4 实时绘制与独立重力峰值帽，底部波形保留 220ms 步进 |
+| `main/ui/app.c` | 界面入口改接到 `main_ui_create()`，保留原配置通知定时器 |
+| `main/ui/harmonia_fonts/` | 四套 UI 点阵字体 + 字体描述符兜底封装 |
+| `main/core/hardware/audio/harmonia_spectrum.c/.h` | 新增无锁 PCM 快照与 26 段 FFT |
+| `main/core/hardware/audio/audio.c` | `audio_pcm_write()` 前置只读频谱采样点 |
+| `main/core/hardware/audio/mp3_player.c` | 解码/播放任务提升到最高 FreeRTOS 优先级 |
+| `main/CMakeLists.txt` | 加入频谱模块与中文字体源文件 |
+
+旧 UI 源文件仍保留在工程和编译清单中以便回退；运行时只由 `main_ui_create()`
+创建 Harmonia 界面，原 `notification_panel` 等静态对象不再创建。
+
+## 5. 验证记录
+
+### 5.1 编译产物
+
+- debug：`build/verify/Harmonia_Player.bin`，3,686,592B（0x3840c0），最终版
+  编译成功，app 分区余量 0x7bf40（12%）；日志 `build/verify/viz_build_final.log`。
+- release：`build/release/Harmonia_Player.bin`，3,663,088B（0x37e4f0），最终版
+  编译成功，app 分区余量 0x81b10（13%）；日志 `build/release/viz_build_release.log`。
+- 两套产物均在波形步进与平滑修改完成后重新构建，构建日志中没有
+  `warning:` / `error:`。
+
+### 5.2 真机冒烟（临时定时驱动，已移除）
+
+为覆盖路由而不依赖串口假数据，临时曾在 `main_ui_create()` 末尾挂 1200ms
+定时器，依次直接调用：`control_open()` → `settings_open()` →
+`vault_confirm_open()` → `overlay_close_to_main()+library_open()` →
+`overlay_close_to_main()+lyrics_open()` → `overlay_close_to_main()+standby_open()`
+→ `overlay_close_to_main()` → `loop_cycle_cb(NULL)/shuffle_toggle_cb(NULL)`
+（记录并恢复旧 loop/shuffle 配置）。
+
+- 第一次冒烟发现歌词页面死锁（详见 §3.3），修复后重跑全部步骤通过。
+  `build/ui_smoke_serial.log` 可见 `UI_SMOKE control_rendered`、`settings_open`、
+  `vault_confirm_rendered`、`library_open`、`lyrics_open`、`standby_open`、
+  `UI_SMOKE_DONE` 连续出现，期间 fps 约 61–62、无 Guru/断言/看门狗。
+- 临时定时器及所有 `TEMP_SMOKE` 标记已从源文件删除并重新构建最终固件。
+- 最终 debug 固件已通过 COM3、460800 波特率完整烧录到真机（bootloader、分区表、
+  app 均校验通过，日志 `build/verify/zh_flash_final.log`）。冷启动日志在
+  `build/verify/boot_monitor.log`：`App started`，自动播放
+  `/sdcard/music/a1/Bohemian Rhapsody - Queen.flac`，`audio_codec: FLAC opened`，
+  I2S/CS43131 初始化正常，监测 fps=62，无 Guru/断言/WDT/panic；仅有一条原先即
+  存在的 SPI Flash 通用驱动提示。
+
+### 5.3 验证边界
+
+- 冒烟通过函数级调用覆盖了真实创建、渲染、销毁、歌词刷新和播放开关回调；
+  **未做实体屏幕的触控自动化**（三向滑动手势、按钮真实按下坐标、音量滑块拖动）
+  以及声卡/耳机输出的人工听感测试。
+- release 固件只做了编译检查，未单独烧录到设备。设备上现运行最终 debug 固件。
+- 此机器上 `G:\隔离.txt` 现下已不可见，参考依据为任务早期读取的 18 行原文；
+  其余功能依据 `G:\theme.txt` 与 Harmonia 现有模块 API 实现。
+
+### 5.4 频谱/波形步进真机验证（临时探针已移除）
+
+- 本阶段只修改 `main/ui/main_ui.c`：`VIZ_STEP_MS=220` 门控频谱/波形的采样、
+  FFT、平滑与画布重绘；主定时器仍为 33ms。低通上升系数 0.35、回落 4 格/拍、
+  峰值帽回落 2 格/拍；`s_wave_force` 使播放控制、寻址与返回主界面立即刷新。
+- 临时探针日志 `build/verify/viz_probe_serial.log`：`viz_probe: first step`
+  在 3873ms，后续 16 条 `dt=231 ms`（4103ms、4334ms、…、7568ms），约 4.33Hz；
+  与 220ms 门槛在 33ms 主定时器下量化为 7 拍一致。探针及 `TEMP_VIZ` 标记已从
+  源码移除，最终 debug 二进制不含 `viz_probe` 字符串。
+- 最终 debug 固件已重新烧录 COM3（`build/verify/viz_flash_final.log`，写入
+  bootloader、分区表、app 并校验哈希）。`build/verify/viz_boot_final.log`：
+  `App started`、自动播放 `Bohemian Rhapsody - Queen.flac` 并成功打开 FLAC、
+  周期监测 `fps=62`、无 Guru/panic/WDT；探针版本同期观测 `cpu0=2% cpu1=1%`。
+- release 仅编译，未烧录；未进行实体触屏/人眼逐帧观感测试。音频路径未改，
+  播放验证为串口自动播放与无异常，不是人工听感测试。
+
+### 5.5 抽屉实时跟手/收回验证（2026-12-22，最终仅 release）
+
+- `main/ui/main_ui.c` 的手势部分改为共享抽屉状态机：三个浮层分别从顶/左/底
+  全屏平移跟手，33ms 主定时器读取实时触点；阈值、吸附动画、关闭动画与节流
+  见 §2.2。控制中心右上角关闭对象已删除；根 `gesture_cb` 只接管方向匹配的
+  PRESSED/PRESSING/RELEASED/PRESS_LOST，点按、滑条、曲库列表纵向滚动等原
+  子对象 CLICKED/滚动逻辑保留。
+- 真机 release 冒烟（临时编译期测试钩子，现已从源码删除）：在 COM3 设备上
+  依次覆盖控制中心 80→460 展开吸附（180ms）→ 460→0 收回（220ms）、曲库
+  从主屏拖到 150px 提交展开 → 反向跟手到 290px（拖离 170px）提交收回、
+  歌词从主屏拖到 150px 提交展开 → 反向跟手到 310px（拖离 150px）提交收回。
+  串口 `build/release/slide_smoke_serial.log` 记录各阶段 progress 与完成态，
+  最终 `SLIDE_SMOKE_DONE page=0 overlay=0 progress=0 anim=0`；全程无
+  Guru/assert/WDT/panic，音频自动播放（FLAC 打开、I2S/CS43131 就绪）未受影响。
+- 删除全部 `TEMP_SLIDE_SMOKE`/`SLIDE_SMOKE` 测试代码后重新构建最终 release：
+  `build/release/Harmonia_Player.bin` 3,665,008B（0x37ec70，app 余量 13%），
+  无编译 warning/error。最终 bin 经 COM3 仅写 0x10000 factory 区，esptool
+  回报 `Hash of data verified`（`build/release/slide_flash_final.log`）。
+- 冷启动串口日志 `build/release/slide_boot_final.log`：`App started`、
+  `audio_codec: FLAC opened`、I2S/CS43131 初始化正常，无故障文案，空闲时
+  fps=62；最终二进制已核对不含 `SLIDE_SMOKE` 字符串，源文件不含临时标记。
+- 验证边界：跟手状态机与吸附/收回动画在真机以真实 LVGL 定时器/动画路径
+  自动驱动通过；**实体触屏的逐帧手感和真实手指连续输入未做自动化**（本机
+  不具备机械触控条件），这一步仅能由人工在玻璃上滑动手势确认。构建、烧录
+  的最终产物均为 release；debug 固件不再作为后续交付产物。
+
+### 5.6 双向跟手与反向推回关闭（2026-12-22，最终仅 release）
+
+- 参考 `G:\双向跟手拖拽.txt`，在共享状态机上补齐展开态的反向跟手与可逆回弹；
+  同样适用任意位置反向拖动和 55px 热区 3px 起手，正向打开阈值与点按关闭入口
+  不变。三抽屉的方向、跟手映射和状态共用一套代码，避免每页各写一套事件。
+- 真机 release 冒烟（临时 `TEMP_BIDI_SMOKE` 第二个 pointer indev + 562 个脚本
+  采样，测试代码已删除）：串口 `build/release/slide_smoke_serial.log` 记录到
+  控制中心上推 80px（progress=380）再拉回 50px（progress=430）松手后回到 460；
+  推回恰好 115px（progress=345）仍弹回 460；推回 116px（progress=344）后回到
+  主界面（page=0、progress=0、overlay=0）。曲库左推 100px→回拉 50px 松手回
+  460，热区 4px 捕获 progress=456，推回 116px 关闭；歌词下推 80px→回拉 30px
+  松手回 460，顶边热区 4px 捕获 progress=456，推回 116px 关闭。正向上拉未达
+  阈值（60px）仍回弹关闭。最终 `SMOKE_DONE page=0 progress=0 dragging=0
+  anim=0 overlay=0`，全程无 Guru/panic/WDT/assert，自动播放与音频链路正常。
+- 删除临时测试代码后重新构建并烧录最终 release（仅 COM3、仅 release）：
+  `build/release/Harmonia_Player.bin` 3,665,136B（0x37ecf0，app 节余 13%），
+  SHA256 `A15AFF667727B4341625B8735ACD0FFEE82C38BF48080C961B840BD3BDF72D73`；
+  esptool 回报 `Hash of data verified`，冷启动串口日志
+  `build/release/slide_final_serial.log` 正常到 `App started` 与 power_service
+  就绪，无 `TEMP_BIDI` 字符串。验证边界：注入走真实 LVGL pointer/定时器/动画
+  路径，但仍是合成触点；实体触屏逐帧手感需人工滑动确认。
+
+### 5.7 频谱实时图形升级（2026-12-22，最终仅 release）
+
+- 按 `G:\波形图.txt` 将原 220ms 浮点平滑/滞后峰值帽替换为 33ms Q4 定点
+  实时频谱：26 根柱、7px 橙帽、Hann 512 点 FFT、独立重力帽、增量局部重绘，
+  具体规则见 §3.3。`main/core/hardware/audio/harmonia_spectrum.c/.h` 的 FFT
+  与音频采样点未改；本轮只修改 `main/ui/main_ui.c` 的消费/动画/画布层。
+- 构建纠错：原先直接向已有 `build/release` 目录运行 `idf.py` 时，IDF 会优先
+  读取根 `sdkconfig`，其中残留了 FreeRTOS runtime stats 等非 release 开关，
+  导致该目录的产物不是纯 release 配置。本轮将旧的 `build/release` 备份为
+  `build/release_prev_spectrum`，清空后用显式
+  `-DSDKCONFIG=G:/work/Harmonia_Player/build/release/sdkconfig` 与
+  `-DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.release"` 重新
+  生成配置并全量构建；生成后的 `build/release/sdkconfig` 已确认
+  `CONFIG_COMPILER_OPTIMIZATION_PERF=y`、
+  `CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=n`、`CONFIG_LV_USE_LOG=n`、
+  `CONFIG_PERFORMANCE_MONITOR=n`；根目录生成的 `sdkconfig` 也已同步为该
+  release 配置。本轮以后所有验证只使用 release。
+- 临时真机探针（已从源码完全删除）：clean release 加 `TEMP_SPEC_TRACE`
+  后经 COM3 仅写 factory 0x10000，串口日志
+  `build/release/spectrum_trace_serial.log`。待机时 FFT 不执行、只画 4px 最低柱；
+  播放开始后的两个 2s 统计窗口分别为：`ticks=61 fft=41 draw=37
+  fft_avg_us=543 fft_max_us=1236 draw_avg_us=3139 draw_max_us=3590 raw_max=25
+  bar_max=35 cap_max=35 cap_falls=154 cur_falls=149`，以及 `ticks=61 fft=60
+  draw=52 fft_avg_us=535 fft_max_us=572 draw_avg_us=3330 draw_max_us=4036
+  raw_max=54 bar_max=100 cap_max=104 cap_falls=778 cur_falls=740`。说明稳态
+  UI 33ms 拍运行、FFT/绘制各约 30 次/秒；FFT 均耗约 0.54ms/次，局部画布重绘
+  均耗约 3.1–3.3ms/次，帽高于柱顶 4px 且重力回落 778 次/2s，未出现
+  Guru/panic/WDT/assert。探针已移除，最终 bin 不含 `SPEC_TRACE`/`TEMP_SPEC_TRACE`。
+- 删除探针后再次增量构建 clean release：`build/release/Harmonia_Player.bin`
+  3,636,544B（0x377d40，app 余量 0x882c0 / 13%），构建日志
+  `build/release/spectrum_final_build.log` 无 warning/error；SHA256
+  `B56B8862C46A531A47EB2418966246E277ACA6E5885438689D739A85A4F865C5`。
+  仅用 COM3 写 0x10000 factory 区，esptool 回报 `Hash of data verified`
+  （`build/release/spectrum_final_flash.log`）。冷启动串口日志
+  `build/release/spectrum_final_serial.log`：`App started`、`audio_codec: FLAC opened`
+  与 I2S/CS43131/power_service 就绪，无 Guru/panic/WDT/assert；最终二进制
+  不含 `SPEC_TRACE`、`SLIDE_SMOKE`。验证边界：图形算法、耗时和真机稳定性已由
+  上述 release 探针/冷启动验证；未做实体屏幕逐帧视觉录像或人工听感测试。
+
+## 6. 中文界面与本地字库
+
+- 文案口径参考 `G:\中文.txt`：顶部状态、元数据标签、控制中心、曲库、歌词、
+  设置九宫格、音量确认、安全飞地、待机等界面文案均改为中文；`FLAC`、`MP3`、
+  `USB`、`CS43131`、采样/波形单位等格式名、专有名词和单位保留。
+- 四套字库来自用户提供的 `G:\font_grid_cjk_16.c`、`G:\font_grid_num_48.c`、
+  `G:\font_grid_mono_14.c`、`G:\font_grid_micro_10.c`，按需复制到
+  `main/ui/harmonia_fonts/` 并加入 CMake；没有引入外部字体转换工具或其它资源。
+- `harmonia_fonts.c/.h` 复制字体描述符后挂载 fallback，不修改转换产物定义：
+  CJK 16 用于中文正文，并以已 mmap 的系统 NPF 全字库作为动态曲名/歌词/目录的兜底；
+  数字 48 字形用于大号时钟与数字，以 CJK 16 补「上午/下午」；等宽 14 与微型 10
+  用于 ASCII 编号、小型读数与单位。字体对象仍由原有 LVGL/PSRAM 内存策略管理。
+- 覆盖率检查：CJK 16 共 3,850 个字形；最终 `main_ui.c` 使用 211 个不同非 ASCII
+  字符，全部可绘制，无缺字。逐项核对中文标签宽度并按 16px 中文字体重设宽度；
+  如频谱脚注「40 赫兹 - 16 千赫」为 122/206px，设置标题「设置 / 系统功能九宫格」
+  为 158/250px，控制中心标题、状态与确认框文案均在字段宽度内。
+- 视觉冒烟是在中文化前用临时自动路由覆盖各浮层；中文化后重新编译、烧录并做了
+  冷启动、自动播放、FPS 与稳定性验证，未保留任何临时测试代码。
+
+### 5.8 曲库 / 歌词参考与主屏信息重排（2026-12-22，仅 release）
+
+- 按用户指定的 `G:\曲库.txt`、`G:\歌词.txt` 做三块界面改版；只修改
+  `main/ui/main_ui.c`，未改音频解码、I2S/DAC、播放器优先级、频谱采样或字体资源。
+  主屏从旧「状态带 + 格式/标题/输出/盘面」改为三格：格式、曲名 + TRACK、电量盘面；
+  去掉顶部状态带/工业网格标题/条形电量、输出组、目录行和 CS43131 采样文案。
+  标题去扩展名并以 5.2s 循环横向滚动；电量盘面读取真实电量并区分充满/充电/放电/
+  待机。频谱/波形/时间与底栏随之上移，控制图标放大为 32/38/32px，命中区同步放大；
+  底栏不保留原循环/随机触控入口。
+- 曲库改为两标签且默认「全部曲目」，移除路径标题、编号、第三页播放列表及其轮询；
+  列表加宽上移。新增跟随真实数据的拼音首字母轨（`song_sort_pinyin_initial`，
+  最多 18 个分组、`#` 末尾）与自绘滚动条（拖轨道跳转、拖滑块、滚动反向同步）。
+  右侧露出的 `x>=404` 区域是唯一手动左滑收回起手区：删除 `lib_mask_cb` 点击关闭，
+  抽屉内部的横滑在 `gesture_cb` 里直接忽略；抽屉内纵向滚动、点击行点歌保持可用。
+  行号与行内路径列按参考图保留（用户要求删除的是页签前的 01/02/03 编号）。
+- 歌词页头部改为动态「歌曲名 - 歌手」；歌曲名取当前标题/文件名并去扩展名，歌手仅取
+  与目录名不同的真实元数据副标题，没有则使用「未知歌手」，标题已含分隔符时不重复
+  拼接；无歌曲时只显示占位。底部返回标签/热区、右侧进度轨/滚动条全部移除。保留
+  7 行窗口和 320ms `ease_out` 中心滚动，样式对齐参考稿：固定 26px 单行标签（防止
+  放大后换行），当前行墨黑 1.28 倍，相邻层依次 1.0/0.94/0.88 倍并变浅，两侧橙准星。
+  歌词视图锁仍只取当前快照，不在持锁时回调会重入的 API。
+- 验证记录：改版后在 COM3 上完成过首轮 release 烧录/冷启动，`App started` 与电源
+  服务启动正常。为核对画面曾临时加入仅用于验证的回读探针（`HARMONIA_UI_CAPTURE_TEST`、
+  `CONFIG_LV_USE_SNAPSHOT=y`，不属于交付代码）：回读到的曲库上半部可见两标签、
+  默认全部曲目、字母轨与自绘滚动条；主屏回读只恢复出上半部，信息三格的文字与
+  排布正常。首轮回读的歌词图暴露出放大行在单行标签里被裁切/与下行间距不足的问题，
+  已改为固定行高单行标签并重排缩放基准；另把歌词状态提示与无歌曲占位分开，并修正
+  曲库字母轨跳转误用全库数量的问题（改为使用当前页真实的 start/count）。
+- 最终清理：从 `main_ui.c` 删除全部临时回读任务、include 与入口；将
+  `build/release/sdkconfig` 恢复为 `# CONFIG_LV_USE_SNAPSHOT is not set`；删除临时
+  回读脚本、原始流、日志与截图。激活 ESP-IDF 6.1 后以 ninja 重建 release，日志
+  `build/release/final_build.log`：成功生成 ESP32-S31 镜像，`main_ui.c` 无警告；
+  其余 6 条均是既有未使用符号告警（触摸驱动、config_store、lyrics、usb_trace）。
+  最终 `build/release/Harmonia_Player.bin` 为 **3,638,208 B（0x3783C0）**，app 分区
+  余 13%，SHA256 `6566B1F5064AE456557F4DABBD3818D8D33DD5690AC43A5EF7CEC73821147108`；
+  已确认 release 性能优化开启、FPS/性能监视/日志/Snapshot 等关闭，源码和构建配置中
+  不再含临时回读标记。
+- **验证边界（重要）**：回读固件运行后 COM3 转入无响应，再次写入返回
+  `Failed to connect to ESP32-S31: No serial data received.`；用户表示当时无法操作
+  设备复位，因此歌词修正后的临时固件以及最终干净 release 未能重新烧录/复测。
+  已确认的是最终源码静态复核与 release 编译链接成功；最终固件的三页视觉、触控手势、
+  连续滚动和长时间音频并发稳定性仍须在设备恢复后实机确认。复测时先复位/重新进入
+  下载模式，只写 `0x10000` 的最终 `Harmonia_Player.bin`，并验证：主屏下半部无重叠、
+  超长标题滚动、曲库右外缘左滑/内部横滑/滚动条/字母轨、歌词居中放大无裁切、
+  歌词头部歌手回退与快速切歌不悬垂；测试后不要保留任何探针。

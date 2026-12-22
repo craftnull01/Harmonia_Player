@@ -6,6 +6,7 @@
 #include "core/hardware/audio/bt_audio.h"
 #include "core/hardware/audio/cs43131.h"
 #include "core/hardware/audio/eq.h"
+#include "core/hardware/audio/harmonia_spectrum.h"
 #include "core/storage/config_store.h"
 
 #include <stdint.h>
@@ -333,6 +334,11 @@ esp_err_t audio_pcm_write(const float *samples, size_t frames)
     if (samples == NULL || frames == 0) {
         return ESP_ERR_INVALID_ARG;
     }
+
+    /* UI 频谱的只读观测点：放在任何输出/DSP 分支之前，因此 DAC 与蓝牙两条
+     * 通路都使用同一份解码 PCM。tap 只复制少量样本并推进序号（无锁、无 FFT、
+     * 无内存分配），不参与音量/EQ/回放增益，也不改变音频写入的时序或返回码。 */
+    harmonia_spectrum_push_pcm(samples, frames);
 
     /* 蓝牙输出：整条 DSP 链（重采样 → EQ → 增益）在 bt_audio 里完成 */
     if (s_bt_active) {

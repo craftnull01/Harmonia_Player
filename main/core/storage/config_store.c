@@ -57,6 +57,7 @@ static const char *TAG = "config_store";
 #define KEY_LYRICS           "lyrics"       /* 歌词总开关：0=关，1=开（默认开） */
 #define KEY_BATT_CARE        "battcare"     /* 电池健康保护：1=软件限充，0=标准 4.2V 满电 */
 #define KEY_AUTO_RESCAN      "autorescan"   /* 自动重扫：1=开机遍历曲库判断增删，0=只校验缓存文件 */
+#define KEY_GUIDE_OFF        "guideoff"     /* 首次开机引导：1=用户点过「不再提示」，0=下次开机仍显示 */
 #define KEY_DAC_FILTER       "dacfilter"    /* DAC 过采样滤波器原始值（默认 0x02） */
 #define KEY_VOLUME_UNLOCK    "volunlock"    /* 解除 DAC 音量限制：0=关（默认），1=开 */
 #define KEY_OUT_PROFILE      "outprof"      /* 输出档：0~2=耳机低/中/高阻，3=线路，4=直通（默认 3） */
@@ -153,6 +154,9 @@ static uint32_t s_lyrics_timeout = CONFIG_STORE_LYRICS_TIMEOUT_DEFAULT;
 /* 自动重扫：全局键 autorescan，与配置槽位无关（设备级行为，不是"场景配置"）。
    关闭后开机只校验卡上缓存文件有效，跳过曲库指纹探针（见 boot_flow_run）。 */
 static bool     s_auto_rescan = (CONFIG_STORE_AUTO_RESCAN_DEFAULT != 0);
+/* 首次开机引导：全局键 guideoff，与配置槽位无关（设备级偏好，不是场景配置）。
+   true 时 boot_flow 不再显示「快速入门说明」，直接进主界面并开始播放。 */
+static bool     s_guide_off = (CONFIG_STORE_GUIDE_OFF_DEFAULT != 0);
 /* 时区（UTC 偏移分钟）：全局键 tzoff，与配置槽位无关。RTC 存本地墙钟时间，
    网络对时按 UTC + 本偏移写入（见 settings_menu / time_date_popup）。
    NVS 里以 (offset + 1440) 存成 u32，避免负数的有符号读写分支。 */
@@ -939,6 +943,14 @@ void config_store_init(void)
     } else {
         s_auto_rescan = (auto_rescan != 0);
     }
+    /* 首次开机引导：无记录（首次烧录/升级）时显示一次；用户点「不再提示」
+       后置 1，之后开机直接进主界面 */
+    uint8_t guide_off = 0;
+    if (nvs_get_u8(s_nvs, KEY_GUIDE_OFF, &guide_off) != ESP_OK) {
+        s_guide_off = (CONFIG_STORE_GUIDE_OFF_DEFAULT != 0);
+    } else {
+        s_guide_off = (guide_off != 0);
+    }
     /* DAC 过采样滤波器：只接受五种合法原始值（见 cs43131.h 的
        cs43131_filter_t；这里不 include 硬件头，保持 storage 分层）。
        异常/旧数据回默认 0x02，保证上电写入与改动前逐位一致。 */
@@ -1070,6 +1082,7 @@ void config_store_init(void)
                   "clkwheel=%d(rev=%d spd=%d) "
                   "perf_monitor=%d touch_test=%d was_playing=%d remember_pos=%d seek_mode=%u "
                   "hp_detect=%d "
+                  "guide_off=%d "
                   "last=%s(global=%u,pos=%u) shuf_pos=%s eq=%s(%u bands) slot=%u(%s)",
              (unsigned)s_live.volume, (unsigned)s_brightness,
              (unsigned)s_live.loop_mode,
@@ -1083,6 +1096,7 @@ void config_store_init(void)
              (int)s_was_playing,
              (int)s_remember_pos, (unsigned)s_seek_mode,
              (int)s_hp_detect,
+             (int)s_guide_off,
              s_live.last_valid ? "yes" : "no",
              (unsigned)s_live.last_global,
              (unsigned)s_live.last_pos_s,
@@ -1321,6 +1335,11 @@ bool config_store_get_hp_detect(void)
 bool config_store_get_auto_rescan(void)
 {
     return s_auto_rescan;
+}
+
+bool config_store_get_guide_off(void)
+{
+    return s_guide_off;
 }
 
 bool config_store_get_perf_monitor(void)
@@ -1815,6 +1834,18 @@ void config_store_set_auto_rescan(bool on)
     s_auto_rescan = on;
     cfg_write_u8(KEY_AUTO_RESCAN, on ? 1 : 0);
     config_notify();
+}
+
+/* 首次开机引导：只影响**下次开机**是否显示引导屏（boot_flow），运行期没有
+   UI 依赖它，因此不通知变更回调。一次性写入，量很小。 */
+void config_store_set_guide_off(bool off)
+{
+    if (off == s_guide_off) {
+        return;
+    }
+    s_guide_off = off;
+    cfg_write_u8(KEY_GUIDE_OFF, off ? 1 : 0);
+    ESP_LOGI(TAG, "first-boot guide -> %s", off ? "never show" : "show next boot");
 }
 
 /* 「记住播放位置」（设置菜单「播放设置」）：只存开关，秒数的保存/清 0 由

@@ -1,271 +1,59 @@
 # Harmonia Player
 
-面向 **FakePodNano Pro（ESP32‑S31 + CS43131）** 的开源音乐播放器固件。
-![image](https://github.com/craftnull01/Harmonia_Player/blob/main/img/banner.png)
-
-
-ESP-IDF 6.1 · ESP32‑S31 · 460×460 AMOLED · CS43131 · 版本 `2.0.4.8`
-
-> ⚠ 仅适用于 **FakePodNano Pro（ESP32‑S31 + CS43131 版）**，460×460 AMOLED 触摸屏、上下双物理按键、TF 卡槽、16MB Flash。
-
----
-
-## 主要特性
-
-**播放与曲库**
-
-- 支持 MP3、FLAC、OGG Vorbis、WAV、AAC‑LC（`.m4a` / `.aac`）。
-- 文件夹浏览、歌曲列表、`.pl` 文本歌单；按数字 → 英文 → 中文拼音首字母 → 其它字符排序。
-- `.npd` 元数据、内嵌/同目录 JPEG 封面；内置歌词、同目录 `.lrc`、`.ecov` 下 `.lrc`。
-- 全部循环 / 单曲循环 / 列表循环；顺序播放；确定性随机播放（支持断点续播）。
-- 歌词显示层：中英双行、淡入淡出、超宽行滚动、行高动画。
-
-**界面与交互**
-
-- 四页滑动主界面：目录 / 歌曲 / 正在播放 / 播放设置。
-- 下拉控制中心：时间日期、电量、蓝牙、媒体信息、亮度/音量竖条、设置入口。
-- **EVA 风格时钟表盘**：标准作战 / 紧急事态 / 初号机觉醒三套主题，背景 JPEG 嵌入固件、开机后台解码到 PSRAM；IMU 驱动双通道波形；低电量（<20% 且未充电）自动进入紧急事态。
-- 播放设置页九宫格：播放模式 / 顺序随机 / 睡眠定时 / 歌词开关 / 音效方案 / 时钟 / 进入飞地。
-
-**音频硬件**
-
-- CS43131 耳放 + I²S 输出。
-- 输出模式：耳机、线路 1.73V、直通 1.73V（数字音量锁定 0 dB）。
-- 耳机增益 0.5V / 1.0V / 1.73V；五档 DAC 过采样滤波；解除音量限制（高风险，需确认）。
-- 内置音效方案：原声直出、润泽人声、古典交响。
-
-**蓝牙**
-
-- 经典蓝牙音频 A2DP Source（SBC 优先，AAC‑LC 兜底）。
-- 最多保存 5 台设备，各自记忆音量与睡眠免打扰；已配对设备可主动回连。
-- 打开蓝牙后 3 分钟未连接自动关闭；支持安静模式（保持连接进入低功耗）。
-
-**安全飞地（飞地）**
-
-- **USB 声卡**：UAC2 48kHz / 24bit 立体声，主机音量映射到 DAC 音量。
-- **USB 传歌**：TinyUSB MSC，把 TF 卡作为 U 盘暴露给电脑。
-- 「安全飞地」与交互域（日常播放器）是互斥运行分支，切换需重启，退出可以随时重启返回交互域。
-
-**电源与续航**
-
-- 时钟表盘锁屏；自动息屏、暂停播放自动关机、低电保护。
-- Tickless idle + 目标低功耗态自动 light sleep；按键空闲时中断等待、活跃期 20ms 轮询。
-- 电池健康保护（约 80%–90% 停止充电）；AXP2101 电量融合计算。
-
-**可定制**
-
-- 开机画面从 TF 卡读取 `/sdcard/pic/startup.jpg`（**必须 JPG**），无需重编固件。
-- 系统字体为 font 分区的 NPF1 位图全字库；仓库提供纯 Python 字体/图标打包工具。
-
----
-
-## 硬件要求
-
-| 项目 | 参数 |
-| :--- | :--- |
-| 主控 | ESP32-S31（支持经典蓝牙音频、PPA 硬件图形加速） |
-| 显示屏 | 460 × 460 AMOLED，CO5300 驱动，QSPI 接口 |
-| 触摸 | CST820 电容触摸 |
-| 音频 | Cirrus Logic CS43131 DAC + 耳放，硬件音量控制，24.576 MHz 晶振；本板最高 96 kHz |
-| 存储 | TF 卡（4-bit SDMMC） |
-| 麦克风 | PDM 麦克风 |
-| 惯性传感器 | QMI8658 六轴 IMU（加速度计 + 陀螺仪） |
-| 电源管理 | AXP2101 |
-| RTC 时钟 | PCF85063 |
-| USB | 正反插：默认方向为 USB 串口（日志、烧录），翻面后为 USB 声卡（UAC）/ USB 存储（MSC） |
-| 按键 | 上方电源键（AXP2101）、下方按键（GPIO） |
-| 外壳 | CNC 阳极氧化铝 |
-
-引脚映射、电气参数与硬件连接见 [`doc/FakePod_S31_Schematic_V1.0.pdf`](doc/FakePod_S31_Schematic_V1.0.pdf)。
-
----
-
-## 快速上手
-
-1. 准备一张 **FAT32 或 exFAT** 格式的 TF 卡，把 MP3 / FLAC / OGG / WAV / AAC 音乐拷进TF卡的Music目录。
-2. 插卡开机，设备首次会递归扫描音乐并生成曲库缓存 `/sdcard/.ecov/pldata.bin`。
-3. 左右滑动切换四个主页面，从屏幕顶部下拉打开控制中心，右上角齿轮进入设置。
-
-### TF 卡目录
-
-| 路径 | 说明 |
-|---|---|
-| Music | 音频文件：`.mp3` / `.flac` / `.ogg` / `.wav` / `.m4a` / `.aac` |
-| `/sdcard/.ecov/pldata.bin` | 曲库缓存，自动生成，**不要手动编辑** |
-| `*.pl` | 可选，UTF‑8 文本歌单，每行一条相对 TF 卡根目录的音频路径 |
-| `/sdcard/pic/startup.jpg` | 可选，开机画面（JPG/JPEG，建议 460×460；不支持 PNG） |
-
-> 完整说明、设置项、常见问题见 **[使用说明及注意事项.md](使用说明及注意事项.md)**。
-
-### 按键
-
-| 状态 | 操作 | 功能 |
-|---|---|---|
-| 亮屏 | 上键短按 | 音量 +1 |
-| 亮屏 | 下键短按 | 音量 −1 |
-| 亮屏 | 下键长按 | 音量 −10 |
-| 亮屏 | 上键长按 | 关机 |
-| 亮屏 | 上键 + 下键同时按 | 息屏（黑屏） |
-| 息屏 | 上键短按 | 播放 / 暂停 |
-| 息屏 | 下键短按 | 下一曲 |
-| 息屏 | 下键长按 | 上一曲 |
-| 息屏 / 时钟锁屏 | 上键 + 下键同时按 | 亮屏并退出锁屏，回到正常界面 |
-| 上键长按 | 任意状态 | 关机 |
-
-- 触摸：左右滑动换页；点击封面切换标题栏/播放控制显隐；下拉打开控制中心。
-- 时钟锁屏显示时**单击屏幕只切换 NORMAL / AWAKENING 主题**，不重置时钟熄屏倒计时；单键无效（上键长按仍可关机）。
-- 开机后 1.2 秒内的按键会被忽略，避免长按开机余波误触。
-
----
-
-## 构建
-
-### 环境要求
-
-- **ESP-IDF 6.1**（当前工程固定目标 `esp32s31`，使用 RISC‑V 工具链）。
-- Windows PowerShell / Linux / macOS 均可；确保已执行 IDF 环境激活。
-- 生成字库需要 Python 的 **Pillow**：`python -m pip install pillow`。
-
-> **exFAT 支持**：ESP-IDF 默认关闭 exFAT，需要编辑 IDF 本体
-> `$IDF_PATH/components/fatfs/src/ffconf.h`，将 `FF_FS_EXFAT` 设为 `1`。
-> 不修改时 exFAT 卡无法挂载；FAT32 卡不受影响。
-
-首次配置时，ESP-IDF 组件管理器会按 `dependencies.lock` 恢复 `managed_components/`（LVGL 9.4.0、esp_audio_codec、TinyUSB 等），无需手动下载。
-
-### 1. 生成系统字体
-
-仓库不包含生成产物 `spiffs/system.npf`，构建前先运行：
-
-```sh
-python -m pip install pillow
-python tools/font/npf_build.py --line-height 32 --base-line 7
-```
-
-该命令读取 `assets/font/system.ttf` 与 `assets/icons/*.png`，生成 `spiffs/system.npf`（NPF1 全字库 + 图标）及 `main/core/fonts/font_icons.h`。字体工具细节见 [`tools/font/README.md`](tools/font/README.md)。
-
-### 2. 编译
-
-```sh
-# Release
-idf.py -B build/release \
-  -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.release" \
-  -D "SDKCONFIG=build/release/sdkconfig" \
-  build
-```
-
-Debug（性能监视/日志全开）：
-
-```sh
-idf.py -B build/debug \
-  -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.debug" \
-  -D "SDKCONFIG=build/debug/sdkconfig" \
-  build
-```
-
-Windows 下也可以参考 `tools/_build_release.ps1`，但请先把脚本中的 IDF、Python、工具链路径改为本机路径。使用 `idfc` 的用户可直接执行 `idfc build -t release`。
-
-### 3. 打包全量固件
-
-```sh
-python tools/make_full_firmware.py -t release --no-cdrom
-```
-
-产物：`dist/Harmonia_Player_release_full.bin`（16MB，包含 bootloader、分区表、app、字体）。
-
-- 当前 `cdrom` 分区功能未使用，仓库不包含 `spiffs/cdrom.bin`，因此打包时加 `--no-cdrom`。
-- 打包前必须已存在 `spiffs/system.npf`；`spiffs/system.npf` 是生成产物，已被 `.gitignore` 忽略。
-
-分区偏移由 `partitions.csv` 定义，打包逻辑在 `tools/make_full_firmware.py` 中。
-
----
-
-## 烧录
-
-### 全量固件（推荐）
-
-```sh
-esptool --chip esp32s31 -p COMx -b 460800 write-flash 0x0 dist/Harmonia_Player_release_full.bin
-```
-
-全量写入会清除 NVS（设置、蓝牙配对、播放状态等恢复默认）。全量固件包含正确的 bootloader、分区表和字体分区，适合首次烧录或升级。
-
-### 只刷 app（保留设置与字库）
-
-```sh
-esptool --chip esp32s31 -p COMx -b 460800 write-flash 0x10000 build/release/Harmonia_Player.bin
-```
-
-仅用于已有正确 bootloader / 分区表 / 字体分区的设备。界面出现方框字时补刷字体：
-
-```sh
-esptool --chip esp32s31 -p COMx write-flash 0x600000 spiffs/system.npf
-```
-
-> **USB‑C 正反插**：设备 USB 接口一面是 USB 串口（烧录/日志），另一面是 USB 设备模式（USB 声卡/传歌）。如果电脑无法识别 USB 功能或串口，翻转插头重试。
-
----
-
-## 目录结构
-
-```text
-.
-├── main/                    # 固件源码
-│   ├── core/                # 底层硬件、音频、解码器、存储、字体、图像、播放控制
-│   └── ui/                  # LVGL 界面、时钟表盘、设置页、九宫格、控制中心
-├── components/              # 本地组件与 IDF fork：AMOLED、触摸驱动、PSRAM/系统/spi_flash、解码库
-├── assets/                  # 系统 TTF、图标 PNG、开源字体许可等素材
-├── patches/                 # 托管组件构建期补丁（LVGL / TinyUSB / touch）
-├── spiffs/                  # 字体替换规则；system.npf 为本地生成产物，不入库
-├── tools/                   # 字体打包、全量固件打包、安装器等 PC 工具
-├── related_project/         # Windows 端工具：MP3InfoScanner2、NightPlayerInstaller
-├── doc/                     # 硬件原理图
-├── 使用说明及注意事项.md      # 完整用户手册
-├── 电池续航预估.md            # 电池续航估算
-├── sdkconfig.defaults*      # ESP-IDF 配置事实源
-├── partitions.csv           # 分区表
-├── CMakeLists.txt           # 顶层构建配置（固定目标 esp32s31）
-└── main/idf_component.yml   # 托管组件依赖
-```
-
----
+基于 ESP32-S31 / FakePodNano Pro 的 Harmonia Grid 4.0
+界面与音频优化工程。硬件、分区、字体包和原始播放器模块沿用上游，界面层重写为
+460×460 暖纸底 / 墨黑 / 信号橙的风格，并使用中文界面与四套本地点阵字库。
+播放页中央频谱随 33ms 主定时器实时刷新：Q4 定点平滑、独立重力峰值帽与局部
+像素重绘；底部波形保持 220ms 门槛步进（实际约 231ms / 4.3Hz）。主 UI 定时器
+保持 33ms，音频解码与播放路径独立运行。
+
+播放页手势：
+上缘下滑拉出控制中心，控制中心内任意位置上滑收回；
+左缘右滑拉出曲库抽屉，仅从右侧露出的抽屉外区域左滑收回；
+下缘上滑拉出歌词，歌词内任意位置下滑收回。
+三个抽屉均双向实时跟手：正向拉开超过 130px 松手展开；已展开后反向推回超过115px 松手收回，未超过阈值（含拖到一半再反向拉回）则弹回完全展开。
+控制中心与歌词的55px反向边缘热区只需3px即可起手；曲库内部横滑与点击露出区不再返回。
+
+主界面当前为「格式 / 歌曲 + TRACK / 电量盘面」三格信息，底部为放大的播放控制区。
+曲库抽屉默认显示全部曲目，含动态拼音字母索引与自绘滚动条；歌词页居中放大滚动，
+头部显示歌曲名与歌手，不再提供底部返回或右侧滚动条。
 
 ## 文档
 
-| 文档 | 内容 |
-|---|---|
-| [`使用说明及注意事项.md`](使用说明及注意事项.md) | 完整用户手册：按键、界面、设置、蓝牙、USB、续航、注意事项、常见问题 |
-| [`电池续航预估.md`](电池续航预估.md) | 600mAh 电池在典型播放场景下的续航估算与依据 |
-| [`tools/font/README.md`](tools/font/README.md) | 字库生成、图标烘焙、替换规则工具 |
-| [`doc/FakePod_S31_Schematic_V1.0.pdf`](doc/FakePod_S31_Schematic_V1.0.pdf) | 硬件原理图 |
+- [交互界面、频谱通路与验证记录](ideas_and_exps/HARMONIA_UI_AUDIO.md)
 
----
+## 构建
 
-## 注意事项
+本机通过 `G:\work\esp\activate-idf.ps1` 激活 ESP-IDF 6.1 工具链，在本目录执行：
 
-- **听力与设备安全**：
-  - 「直通 1.73V」只用于接音箱或外置 DAC，**不要接耳机**；没有耳机放大和爆音保护。
-  - 开启「解除音量限制」后满音量可达 0dB，并可能造成听力损伤；开启时设备会先静音，请降低外部音量后再调整。
-  - 耳机增益 1.73V 仅建议高阻（≥600Ω）耳机使用；低阻耳机可能失真或损坏。
-- **刷机**：本固件只适用于 ESP32‑S31 + CS43131 的 FakePodNano Pro；不要刷到 ESP32‑S3 或 PCM5102 硬件。升级优先使用全量固件。刷机时勿断电。
-- **TF 卡**：扫描/写入/播放期间不要拔卡或断电；在电脑上编辑曲库后先安全弹出再插回；取卡前建议先关机。
-- **开机图**：只支持 JPG/JPEG；PNG 不会被解码，找不到图片时黑屏正常开机。
-- **字体分区**：字体不在 app 内；使用全量固件或单独刷 `spiffs/system.npf`。未刷字体时回退精简字库，非 ASCII 字符可能显示为方框。
-- **USB 传歌**：先在电脑上安全弹出磁盘，再退出模式或拔线，避免 FAT 损坏。
-- **低电 / 自动关机**：开机 <2% 未充电会提示后关机；使用中 <5% 持续 60 秒自动关机；息屏未播放超过 10 分钟会自动关机（可在配置中关闭或调整）。
-- **电池健康保护**：长期开启会让电量不到 100%，属正常现象；建议定期关闭保护充满一次校准电量。
+```powershell
+. 'G:\work\esp\activate-idf.ps1'
+$env:PYTHONUTF8 = '1'
 
----
+# release（显式把 SDKCONFIG 放到目标目录，并每次指定 release defaults，
+# 避免根目录已有 sdkconfig 的开关覆盖 release 配置）
+python "$env:IDF_PATH\tools\idf.py" -B build/release `
+  -DSDKCONFIG=G:/work/Harmonia_Player/build/release/sdkconfig `
+  -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.release" build
+```
 
-## 许可证
+本项目只构建并输出 release 固件，不输出 debug 固件。产物为
+`build/release/Harmonia_Player.bin`。真机写入时保留引导、分区表与字体分区，
+只更新 factory 区（本机端口按实际连接修改）：
 
-本项目采用 **MIT + Unlicense 混合许可**：
+```powershell
+python -m esptool --chip esp32s31 -b 460800 -p COM3 `
+  write-flash 0x10000 build/release/Harmonia_Player.bin
+```
 
-- 播放器应用层（界面、操作逻辑、播放逻辑、曲库、文档等）保持 **MIT**。
-- 底层硬件驱动、通用能力、音频处理框架、蓝牙/USB 音频、字体打包脚本、电脑版安装器工具等按 **Unlicense（公共领域）** 发布。
-- 第三方组件（解码库、LVGL、ESP-IDF 等）保留各自许可。
+首次给全新设备刷机时，还须按上游文档写 bootloader、分区表与
+`spiffs/system.npf`；只更新本工程固件时不需要重刷字体或 NVS。
 
-许可正文见 [`LICENSE`](LICENSE)、[`LICENSES/Unlicense.txt`](LICENSES/Unlicense.txt)；逐文件声明见 [`REUSE.toml`](REUSE.toml)。
+## 关键源文件
 
----
-
-*当前固件版本：`2.0.4.8`。界面按钮与行为以实际固件为准，完整操作说明以 [使用说明及注意事项.md](使用说明及注意事项.md) 为准。*
+- `main/ui/main_ui.c`：Harmonia Grid 4.0 界面、手势、浮层与数据接线。
+- `main/ui/app.c`：UI 启动入口。
+- `main/ui/harmonia_fonts/`：中文 16px、数字 48px、等宽 14px、微型 10px 字库及 NPF 全字库兜底。
+- `main/core/hardware/audio/harmonia_spectrum.c/.h`：PCM 只读采样与 26 段 FFT。
+- `main/core/hardware/audio/audio.c`：音频写入前挂接采样点。
+- `main/core/hardware/audio/mp3_player.c`：解码/播放任务优先级。

@@ -31,9 +31,10 @@
    EQ + 增益）在**同一个任务栈**上被调用，实测 48kHz OGG + 10 段 EQ + BT 流的
    高水位已到 61,016 B / 64KB（只剩 4.5KB）。栈在 PSRAM，加大不占内部 RAM。 */
 #define PLAYER_TASK_STACK   (80 * 1024)
-/* 9：高于 LVGL(2)/deep_worker(6)/player_ctrl(5)，低于 lwIP/timer 等系统任务。
-   播放任务在 SD/I2S 上阻塞让出 CPU，不会忙等。 */
-#define PLAYER_TASK_PRIO    9
+/* 解码/输出是用户可感知的最高优先级业务：取 FreeRTOS 可用的最高任务优先级，
+ * 高于 LVGL（2）、UI 辅助任务与 deep_worker（6）。任务在 SD/I2S 读取和 DMA
+ * 等待时阻塞让出 CPU，并不是忙等；UI 成帧/FFT/控件刷新不得压过解码任务。 */
+#define PLAYER_TASK_PRIO    (configMAX_PRIORITIES - 1)
 #define PLAYER_TASK_CORE    1
 
 static const char *TAG = "mp3_player";
