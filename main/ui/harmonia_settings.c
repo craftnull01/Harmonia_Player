@@ -33,6 +33,7 @@
 #include "core/utils/sleep_timer.h"
 #include "ui/harmonia_fonts/harmonia_fonts.h"
 #include "ui/harmonia_toggle.h"
+#include "ui/time_date_popup.h"
 #include "ui/toast.h"
 #include "ui/watchface.h"
 
@@ -42,6 +43,8 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_vfs_fat.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "lvgl.h"
 
 static const char *TAG = "harmonia_settings";
@@ -59,6 +62,7 @@ typedef enum {
     HS_PAGE_DISPLAY,
     HS_PAGE_POWER,
     HS_PAGE_THEME,
+    HS_PAGE_TIME,
     HS_PAGE_ENCLAVE,
     HS_PAGE_ABOUT,
 } hs_page_t;
@@ -71,7 +75,24 @@ typedef enum {
     HS_MODAL_BT_LIST,
     HS_MODAL_THEME_LIST,
     HS_MODAL_CLOCK_LIST,
+    HS_MODAL_OPTION_LIST,
 } hs_modal_t;
+
+typedef enum {
+    HS_LIST_LOOP = 0,
+    HS_LIST_PLAY_MODE,
+    HS_LIST_SLEEP,
+    HS_LIST_OUTPUT,
+    HS_LIST_HP_GAIN,
+    HS_LIST_SOUND,
+    HS_LIST_FILTER,
+    HS_LIST_SCREEN_OFF,
+    HS_LIST_LYRICS_OFF,
+    HS_LIST_ROTATE,
+    HS_LIST_THEME,
+    HS_LIST_CLOCK,
+    HS_LIST_TIME_FORMAT,
+} hs_list_kind_t;
 
 typedef struct {
     uint32_t paper;
@@ -106,6 +127,8 @@ static lv_obj_t *s_modal = NULL;
 static void (*s_on_close)(void) = NULL;
 static hs_page_t s_page = HS_PAGE_ROOT;
 static hs_modal_t s_modal_kind = HS_MODAL_NONE;
+/* 通用列表选择弹窗当前对应的设置项；选项动作只携带索引，视图销毁后仍能正确分发。 */
+static hs_list_kind_t s_list_kind = HS_LIST_LOOP;
 
 /* 主定时器只更新两个需要异步/周期读硬件的页面，避免销毁正在使用的对象。 */
 static lv_obj_t *s_bt_state_toggle = NULL;
@@ -113,6 +136,11 @@ static int s_bt_shown_on = -1;
 static lv_obj_t *s_power_charge_text = NULL;
 static lv_obj_t *s_power_voltage_text = NULL;
 static uint32_t s_power_last_ms = 0;
+static lv_obj_t *s_time_date_text = NULL;
+static lv_obj_t *s_time_clock_text = NULL;
+static lv_obj_t *s_time_tz_text = NULL;
+static lv_obj_t *s_time_fmt_text = NULL;
+static uint32_t s_time_last_ms = 0;
 
 enum {
     ACT_MODAL_CANCEL = 1,
@@ -145,9 +173,15 @@ enum {
     ACT_THEME_SELECT,
     ACT_CLOCK_SELECT,
     ACT_ENCLAVE_ENTER,
+    ACT_OPEN_TIME,
+    ACT_TIME_DATE,
+    ACT_TIME_TIME,
+    ACT_TIME_TZ,
+    ACT_TIME_FORMAT,
     ACT_BT_DEVICE = 160,
     ACT_THEME_ITEM = 200,
     ACT_CLOCK_ITEM = 220,
+    ACT_LIST_ITEM = 300,
 };
 
 static inline lv_color_t hs_col(uint32_t rgb)
@@ -215,6 +249,16 @@ static lv_obj_t *hs_label(lv_obj_t *p, int x, int y, int w,
     return o;
 }
 
+/* 设置项统一用现有 16px 点阵字做 +50% 变换：左列以左上为锚，右值以右上为锚，
+   避免重新打包字体，也避免把长值推到屏幕之外。 */
+static void hs_scale_item_label(lv_obj_t *label, bool right_anchor)
+{
+    if (label == NULL) return;
+    lv_obj_set_style_transform_zoom(label, 384, 0);
+    lv_obj_set_style_transform_pivot_x(label, right_anchor ? 250 : 0, 0);
+    lv_obj_set_style_transform_pivot_y(label, 0, 0);
+}
+
 static lv_obj_t *hs_hit(lv_obj_t *p, int x, int y, int w, int h,
                         int action, void *extra)
 {
@@ -251,12 +295,13 @@ static void hs_rebuild(void);
 
 static void hs_header(const char *cn, const char *en)
 {
-    lv_obj_t *t = hs_label(s_parent, HS_COL_X, 10, 330, cn,
+    lv_obj_t *t = hs_label(s_parent, HS_COL_X, 7, 330, cn,
                            harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_LEFT);
-    lv_obj_set_style_transform_zoom(t, 320, 0);
+    /* 子页标题在 16px 点阵字上放大 30%，用变换缩放避免再增加一份字库。 */
+    lv_obj_set_style_transform_zoom(t, 416, 0);
     lv_obj_set_style_transform_pivot_x(t, 0, 0);
     lv_obj_set_style_transform_pivot_y(t, 0, 0);
-    hs_label(s_parent, HS_COL_X + 1, 42, 320, en, &lv_font_montserrat_14,
+    hs_label(s_parent, HS_COL_X + 1, 45, 320, en, &lv_font_montserrat_14,
              s_pal.muted, LV_TEXT_ALIGN_LEFT);
 
     lv_obj_t *back = hs_clickable_rect(s_parent, 400, 12, 46, 46, ACT_BACK_TO_ROOT, NULL);
@@ -437,105 +482,80 @@ static const char *hs_rotation_name(uint16_t deg)
     }
 }
 
-static void hs_cycle_sleep(void)
+static void hs_apply_sleep_idx(int idx)
 {
     static const uint8_t options[] = { 0, 15, 30, 45, 60, 120 };
     const int n = (int)(sizeof(options) / sizeof(options[0]));
-    uint32_t cur = sleep_timer_is_active() ? sleep_timer_get_minutes() : 0u;
-    int next = 0;
-    for (int i = 0; i < n; ++i) {
-        if ((uint32_t)options[i] == cur) {
-            next = (i + 1) % n;
-            break;
-        }
-    }
-    sleep_timer_set(options[next]);
+    if (idx < 0 || idx >= n) return;
+    sleep_timer_set(options[idx]);
     char msg[48];
-    if (options[next] == 0u) {
+    if (options[idx] == 0u) {
         snprintf(msg, sizeof(msg), "睡眠定时 / 关闭");
     } else {
-        snprintf(msg, sizeof(msg), "睡眠定时 / %u 分钟", (unsigned)options[next]);
+        snprintf(msg, sizeof(msg), "睡眠定时 / %u 分钟", (unsigned)options[idx]);
     }
     ui_toast_show(msg);
 }
 
-static void hs_cycle_loop(void)
+static void hs_apply_loop_idx(int idx)
 {
-    /* 用户给出的显示顺序：全部循环 → 列表循环 → 单曲循环。 */
-    uint8_t cur = config_store_get_loop_mode();
-    uint8_t next;
-    if (cur == PLAYER_LOOP_ALL) next = PLAYER_LOOP_LIST;
-    else if (cur == PLAYER_LOOP_LIST) next = PLAYER_LOOP_SINGLE;
-    else next = PLAYER_LOOP_ALL;
-    player_controller_set_loop_mode((player_loop_mode_t)next);
+    static const uint8_t values[] = { PLAYER_LOOP_ALL, PLAYER_LOOP_LIST, PLAYER_LOOP_SINGLE };
+    if (idx < 0 || idx >= 3) return;
+    player_controller_set_loop_mode((player_loop_mode_t)values[idx]);
     char msg[48];
-    snprintf(msg, sizeof(msg), "循环模式 / %s", hs_loop_name(next));
+    snprintf(msg, sizeof(msg), "循环模式 / %s", hs_loop_name(values[idx]));
     ui_toast_show(msg);
 }
 
-static void hs_toggle_play_mode(void)
+static void hs_apply_play_mode_idx(int idx)
 {
     bool now = config_store_get_shuffle();
-    if (!now) {
-        player_controller_set_loop_mode(PLAYER_LOOP_ALL);
-        player_controller_set_shuffle(true);
-        config_store_set_shuffle(true);
+    bool want_random = (idx == 1);
+    if (want_random) {
+        if (!now) {
+            player_controller_set_loop_mode(PLAYER_LOOP_ALL);
+            player_controller_set_shuffle(true);
+            config_store_set_shuffle(true);
+        }
         ui_toast_show("播放模式 / 随机播放");
     } else {
-        player_controller_set_shuffle(false);
-        config_store_set_shuffle(false);
+        if (now) {
+            player_controller_set_shuffle(false);
+            config_store_set_shuffle(false);
+        }
         ui_toast_show("播放模式 / 顺序播放");
     }
 }
 
-static void hs_cycle_screen_off(void)
+static void hs_apply_screen_off_idx(int idx)
 {
     static const uint16_t options[] = { 15, 30, 60, 120, 300, 600 };
     const int n = (int)(sizeof(options) / sizeof(options[0]));
-    uint32_t cur = config_store_get_screen_off_s();
-    int next = 0;
-    for (int i = 0; i < n; ++i) {
-        if ((uint32_t)options[i] == cur) {
-            next = (i + 1) % n;
-            break;
-        }
-    }
-    config_store_set_screen_off_s(options[next]);
+    if (idx < 0 || idx >= n) return;
+    config_store_set_screen_off_s(options[idx]);
     char msg[48];
-    snprintf(msg, sizeof(msg), "屏幕超时 / %u 秒", (unsigned)options[next]);
+    char val[24];
+    hs_screen_off_name(options[idx], val, sizeof(val));
+    snprintf(msg, sizeof(msg), "屏幕超时 / %s", val);
     ui_toast_show(msg);
 }
 
-static void hs_cycle_lyrics_off(void)
+static void hs_apply_lyrics_off_idx(int idx)
 {
     static const uint16_t options[] = { 60, 300, 600 };
     const int n = (int)(sizeof(options) / sizeof(options[0]));
-    uint32_t cur = config_store_get_lyrics_timeout_s();
-    int next = 0;
-    for (int i = 0; i < n; ++i) {
-        if ((uint32_t)options[i] == cur) {
-            next = (i + 1) % n;
-            break;
-        }
-    }
-    config_store_set_lyrics_timeout_s(options[next]);
+    if (idx < 0 || idx >= n) return;
+    config_store_set_lyrics_timeout_s(options[idx]);
     char msg[48];
-    snprintf(msg, sizeof(msg), "歌词超时 / %u 分钟", (unsigned)(options[next] / 60u));
+    snprintf(msg, sizeof(msg), "歌词超时 / %u 分钟", (unsigned)(options[idx] / 60u));
     ui_toast_show(msg);
 }
 
-static void hs_cycle_rotation(void)
+static void hs_apply_rotation_idx(int idx)
 {
     static const uint16_t options[] = { 0, 90, 180, 270 };
-    uint16_t cur = config_store_get_display_rotation();
-    int next = 0;
-    for (int i = 0; i < 4; ++i) {
-        if (options[i] == cur) {
-            next = (i + 1) % 4;
-            break;
-        }
-    }
-    uint16_t deg = options[next];
+    if (idx < 0 || idx >= 4) return;
+    uint16_t deg = options[idx];
     if (!lvgl_port_set_display_rotation(deg)) {
         ui_toast_show("屏幕旋转失败");
         return;
@@ -546,33 +566,26 @@ static void hs_cycle_rotation(void)
     ui_toast_show(msg);
 }
 
-static void hs_cycle_sound(void)
+static void hs_apply_sound_idx(int idx)
 {
-    uint8_t next = (uint8_t)((config_store_get_sound_preset() + 1u) % SOUND_PRESET_COUNT);
-    if (sound_preset_apply(next) != ESP_OK) {
+    if (idx < 0 || idx >= SOUND_PRESET_COUNT) return;
+    if (sound_preset_apply((uint8_t)idx) != ESP_OK) {
         ui_toast_show("音效切换失败");
         return;
     }
     char msg[40];
-    snprintf(msg, sizeof(msg), "音效 / %s", hs_sound_name(next));
+    snprintf(msg, sizeof(msg), "音效 / %s", hs_sound_name((uint8_t)idx));
     ui_toast_show(msg);
 }
 
-static void hs_cycle_filter(void)
+static void hs_apply_filter_idx(int idx)
 {
     static const uint8_t options[] = {
         CS43131_FILTER_FAST_LL, CS43131_FILTER_SLOW_LL,
         CS43131_FILTER_SLOW_PC, CS43131_FILTER_NOS
     };
-    uint8_t cur = config_store_get_dac_filter();
-    int next = 0;
-    for (int i = 0; i < 4; ++i) {
-        if (options[i] == cur) {
-            next = (i + 1) % 4;
-            break;
-        }
-    }
-    uint8_t nf = options[next];
+    if (idx < 0 || idx >= 4) return;
+    uint8_t nf = options[idx];
     if (cs43131_set_pcm_filter((cs43131_filter_t)nf) != ESP_OK) {
         ui_toast_show("滤波器切换失败");
         return;
@@ -597,47 +610,45 @@ static void hs_apply_output_profile(uint8_t p)
     ui_toast_show(msg);
 }
 
-static void hs_output_tap(void)
+static void hs_apply_output_idx(int idx)
 {
-    uint8_t p = config_store_get_output_profile();
-    if (p <= 2u) {
-        /* 耳机 → 线路：线路口固定满幅 1.73V，不改变记住的耳机增益。 */
-        hs_apply_output_profile(3u);
-        hs_rebuild();
-        return;
-    }
-    if (p == 3u) {
+    if (idx == 2) {
+        /* 直通仍保留单独的风险确认；取消时只弹窗关闭，输出模式不变。 */
         hs_confirm_modal(HS_MODAL_OUTPUT_DIRECT, "切换到直通输出？",
                          "直通模式仅用于外接音箱或高阻耳机。\n切换前请先调低音量，避免损伤听力或设备。",
                          "确定切换");
         return;
     }
-    /* 直通 → 耳机（恢复配置里上一次耳机档位），形成完整的三态循环。 */
-    uint8_t gain = config_store_get_hp_gain();
-    if (gain > 2u) gain = 0u;
-    hs_apply_output_profile(gain);
-    hs_rebuild();
+    if (idx == 0) {
+        /* 选择耳机时恢复上次记住的 0.5V/1.0V/1.73V 增益档。 */
+        uint8_t gain = config_store_get_hp_gain();
+        if (gain > 2u) gain = 0u;
+        hs_apply_output_profile(gain);
+    } else if (idx == 1) {
+        /* 线路口固定满幅 1.73V，不改变记住的耳机增益。 */
+        hs_apply_output_profile(3u);
+    }
 }
 
-static void hs_hp_gain_tap(void)
+static void hs_apply_hp_gain_idx(int idx)
 {
     uint8_t p = config_store_get_output_profile();
     if (p > 2u) {
         ui_toast_show("请先切换到耳机输出");
         return;
     }
-    uint8_t next = (uint8_t)((p + 1u) % 3u);
-    esp_err_t err = audio_set_output_profile(next);
+    if (idx < 0 || idx > 2) return;
+    esp_err_t err = audio_set_output_profile((uint8_t)idx);
     if (err != ESP_OK) {
         ui_toast_show("增益切换失败");
         return;
     }
-    config_store_set_hp_gain(next);
-    config_store_set_output_profile(next);
+    config_store_set_hp_gain((uint8_t)idx);
+    /* 输出档位 0/1/2 同时代表耳机模式及对应增益，与底层 audio API 一致。 */
+    config_store_set_output_profile((uint8_t)idx);
     char msg[40];
-    snprintf(msg, sizeof(msg), "耳机增益 / %s", hs_hp_gain_name(next));
+    snprintf(msg, sizeof(msg), "耳机增益 / %s", hs_hp_gain_name((uint8_t)idx));
     ui_toast_show(msg);
-    hs_rebuild();
 }
 
 static void hs_unlock_apply_off(void)
@@ -670,21 +681,222 @@ static void hs_unlock_apply_on(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/* 通用单选列表：点击设置行后列出全部可选项，点中即直接生效                    */
+/* ------------------------------------------------------------------------- */
+
+static int hs_list_count(hs_list_kind_t kind)
+{
+    switch (kind) {
+    case HS_LIST_LOOP: return 3;
+    case HS_LIST_PLAY_MODE: return 2;
+    case HS_LIST_SLEEP: return 6;
+    case HS_LIST_OUTPUT: return 3;
+    case HS_LIST_HP_GAIN: return 3;
+    case HS_LIST_SOUND: return SOUND_PRESET_COUNT;
+    case HS_LIST_FILTER: return 4;
+    case HS_LIST_SCREEN_OFF: return 6;
+    case HS_LIST_LYRICS_OFF: return 3;
+    case HS_LIST_ROTATE: return 4;
+    case HS_LIST_THEME: return HS_THEME_COUNT;
+    case HS_LIST_CLOCK: return HS_CLOCK_COUNT;
+    case HS_LIST_TIME_FORMAT: return 2;
+    default: return 0;
+    }
+}
+
+static const char *hs_list_item(hs_list_kind_t kind, int idx)
+{
+    static const char *const loops[] = { "全部循环", "列表循环", "单曲循环" };
+    static const char *const play_modes[] = { "顺序播放", "随机播放" };
+    static const char *const sleeps[] = { "关", "15 分钟", "30 分钟", "45 分钟", "60 分钟", "120 分钟" };
+    static const char *const outputs[] = { "耳机", "线路输出", "直通" };
+    static const char *const sounds[] = { "原声", "流行", "古典" };
+    static const char *const filters[] = { "陡峭滚降", "最小相位", "线性相位", "无过采样" };
+    static const char *const screen_offs[] = { "15 秒", "30 秒", "1 分钟", "2 分钟", "5 分钟", "10 分钟" };
+    static const char *const lyric_offs[] = { "1 分钟", "5 分钟", "10 分钟" };
+    static const char *const rotations[] = { "不旋转", "90°", "180°", "270°" };
+    static const char *const time_formats[] = { "24 小时制", "12 小时制" };
+    if (idx < 0 || idx >= hs_list_count(kind)) return "";
+    switch (kind) {
+    case HS_LIST_LOOP: return loops[idx];
+    case HS_LIST_PLAY_MODE: return play_modes[idx];
+    case HS_LIST_SLEEP: return sleeps[idx];
+    case HS_LIST_OUTPUT: return outputs[idx];
+    case HS_LIST_HP_GAIN: return hs_hp_gain_name((uint8_t)idx);
+    case HS_LIST_SOUND: return sounds[idx];
+    case HS_LIST_FILTER: return filters[idx];
+    case HS_LIST_SCREEN_OFF: return screen_offs[idx];
+    case HS_LIST_LYRICS_OFF: return lyric_offs[idx];
+    case HS_LIST_ROTATE: return rotations[idx];
+    case HS_LIST_THEME: return k_theme_names[idx];
+    case HS_LIST_CLOCK: return k_clock_names[idx];
+    case HS_LIST_TIME_FORMAT: return time_formats[idx];
+    default: return "";
+    }
+}
+
+static int hs_list_current(hs_list_kind_t kind)
+{
+    switch (kind) {
+    case HS_LIST_LOOP: {
+        uint8_t cur = config_store_get_loop_mode();
+        if (cur == PLAYER_LOOP_ALL) return 0;
+        if (cur == PLAYER_LOOP_LIST) return 1;
+        if (cur == PLAYER_LOOP_SINGLE) return 2;
+        return 1;
+    }
+    case HS_LIST_PLAY_MODE: return config_store_get_shuffle() ? 1 : 0;
+    case HS_LIST_SLEEP: {
+        if (!sleep_timer_is_active()) return 0;
+        uint32_t m = sleep_timer_get_minutes();
+        if (m == 15u) return 1;
+        if (m == 30u) return 2;
+        if (m == 45u) return 3;
+        if (m == 60u) return 4;
+        if (m == 120u) return 5;
+        return -1;
+    }
+    case HS_LIST_OUTPUT: {
+        uint8_t p = config_store_get_output_profile();
+        if (p <= 2u) return 0;
+        if (p == 3u) return 1;
+        if (p == 4u) return 2;
+        return -1;
+    }
+    case HS_LIST_HP_GAIN: {
+        uint8_t g = config_store_get_hp_gain();
+        return g <= 2u ? (int)g : 0;
+    }
+    case HS_LIST_SOUND: {
+        uint8_t s = config_store_get_sound_preset();
+        return s < SOUND_PRESET_COUNT ? (int)s : 0;
+    }
+    case HS_LIST_FILTER: {
+        uint8_t f = config_store_get_dac_filter();
+        if (f == CS43131_FILTER_FAST_LL) return 0;
+        if (f == CS43131_FILTER_SLOW_LL) return 1;
+        if (f == CS43131_FILTER_SLOW_PC || f == CS43131_FILTER_FAST_PC) return 2;
+        if (f == CS43131_FILTER_NOS) return 3;
+        return 0;
+    }
+    case HS_LIST_SCREEN_OFF: {
+        static const uint16_t values[] = { 15, 30, 60, 120, 300, 600 };
+        uint32_t cur = config_store_get_screen_off_s();
+        for (int i = 0; i < 6; ++i) if (values[i] == cur) return i;
+        return -1;
+    }
+    case HS_LIST_LYRICS_OFF: {
+        static const uint16_t values[] = { 60, 300, 600 };
+        uint32_t cur = config_store_get_lyrics_timeout_s();
+        for (int i = 0; i < 3; ++i) if (values[i] == cur) return i;
+        return -1;
+    }
+    case HS_LIST_ROTATE: {
+        uint16_t deg = config_store_get_display_rotation();
+        if (deg == 90u) return 1;
+        if (deg == 180u) return 2;
+        if (deg == 270u) return 3;
+        return deg == 0u ? 0 : -1;
+    }
+    case HS_LIST_THEME: return (int)s_theme_idx;
+    case HS_LIST_CLOCK: return watchface_get_awake_style() ? 1 : 0;
+    case HS_LIST_TIME_FORMAT: return config_store_get_time_24h() ? 0 : 1;
+    default: return -1;
+    }
+}
+
+static void hs_show_option_list(hs_list_kind_t kind, const char *title)
+{
+    const int count = hs_list_count(kind);
+    if (count <= 0) return;
+    const int w = 380;
+    const int h = 54 + count * 46;
+    lv_obj_t *box = hs_modal_begin(w, h, title);
+    s_modal_kind = HS_MODAL_OPTION_LIST;
+    s_list_kind = kind;
+    const int cur = hs_list_current(kind);
+    for (int i = 0; i < count; ++i) {
+        int y = 46 + i * 46;
+        lv_obj_t *item = hs_clickable_rect(box, 10, y, w - 20, 44,
+                                           ACT_LIST_ITEM + i, NULL);
+        char txt[64];
+        snprintf(txt, sizeof(txt), "%s%s", (i == cur) ? "当前 / " : "", hs_list_item(kind, i));
+        lv_obj_t *lbl = hs_label(item, 10, 11, w - 40, txt, harmonia_font_cjk(),
+                                 (i == cur) ? s_pal.orange : s_pal.ink, LV_TEXT_ALIGN_LEFT);
+        /* 选项同样采用 16px→24px（+50%）缩放；当前项用橙色和“当前 /”双重标识。 */
+        lv_obj_set_style_transform_zoom(lbl, 384, 0);
+        lv_obj_set_style_transform_pivot_x(lbl, 0, 0);
+        lv_obj_set_style_transform_pivot_y(lbl, 0, 0);
+        hs_rect(box, 16, y + 44, w - 32, 1, s_pal.secondary);
+    }
+}
+
+static void hs_list_apply(hs_list_kind_t kind, int idx)
+{
+    if (idx < 0 || idx >= hs_list_count(kind)) return;
+    switch (kind) {
+    case HS_LIST_LOOP: hs_apply_loop_idx(idx); break;
+    case HS_LIST_PLAY_MODE: hs_apply_play_mode_idx(idx); break;
+    case HS_LIST_SLEEP: hs_apply_sleep_idx(idx); break;
+    case HS_LIST_OUTPUT: hs_apply_output_idx(idx); break;
+    case HS_LIST_HP_GAIN: hs_apply_hp_gain_idx(idx); break;
+    case HS_LIST_SOUND: hs_apply_sound_idx(idx); break;
+    case HS_LIST_FILTER: hs_apply_filter_idx(idx); break;
+    case HS_LIST_SCREEN_OFF: hs_apply_screen_off_idx(idx); break;
+    case HS_LIST_LYRICS_OFF: hs_apply_lyrics_off_idx(idx); break;
+    case HS_LIST_ROTATE: hs_apply_rotation_idx(idx); break;
+    case HS_LIST_THEME: {
+        uint8_t next = (uint8_t)idx;
+        bool changed = (next != s_theme_idx);
+        s_theme_idx = next;
+        config_store_set_ui_theme(s_theme_idx);
+        harmonia_theme_reload();
+        if (changed) {
+            ui_toast_show("正在应用主题…");
+            s_theme_restart_pending = true;
+            s_theme_restart_at = lv_tick_get() + 450u;
+        } else {
+            ui_toast_show(k_theme_names[s_theme_idx]);
+        }
+        break;
+    }
+    case HS_LIST_CLOCK:
+        config_store_set_clock_style(idx != 0);
+        watchface_set_awake_style(idx != 0);
+        ui_toast_show(k_clock_names[idx]);
+        break;
+    case HS_LIST_TIME_FORMAT: {
+        bool h24 = (idx == 0);
+        config_store_set_time_24h(h24);
+        ui_toast_show(h24 ? "时间格式 / 24 小时制" : "时间格式 / 12 小时制");
+        break;
+    }
+    default: break;
+    }
+}
+
+/* ------------------------------------------------------------------------- */
 /* 页面：播放                                                                 */
 /* ------------------------------------------------------------------------- */
 
 static void hs_row_text(int y, int h, const char *name, const char *value, int action)
 {
     lv_obj_t *row = hs_clickable_rect(s_parent, 0, y, HS_W, h, action, NULL);
-    hs_label(row, 20, (h - 21) / 2, 190, name, harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_LEFT);
-    hs_label(row, 186, (h - 21) / 2, 250, value, harmonia_font_cjk(), s_pal.orange, LV_TEXT_ALIGN_RIGHT);
+    lv_obj_t *name_lbl = hs_label(row, 20, (h - 30) / 2, 190, name,
+                                  harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_LEFT);
+    hs_scale_item_label(name_lbl, false);
+    lv_obj_t *value_lbl = hs_label(row, 186, (h - 30) / 2, 250, value,
+                                   harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_RIGHT);
+    hs_scale_item_label(value_lbl, true);
     hs_rect(s_parent, HS_COL_X, y + h - 1, HS_W - 2 * HS_COL_X, 1, s_pal.secondary);
 }
 
 static void hs_toggle_row(int y, int h, const char *name, bool on, int action)
 {
     lv_obj_t *row = hs_clickable_rect(s_parent, 0, y, HS_W, h, action, NULL);
-    hs_label(row, 20, (h - 21) / 2, 240, name, harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *name_lbl = hs_label(row, 20, (h - 30) / 2, 240, name,
+                                  harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_LEFT);
+    hs_scale_item_label(name_lbl, false);
     /* 只用开关本身表达状态：橙底白块=开，空心墨线+墨块=关。 */
     harmonia_toggle_create(row, HS_RIGHT_X - HARMONIA_TOGGLE_WIDTH,
                            (h - HARMONIA_TOGGLE_HEIGHT) / 2, on);
@@ -758,7 +970,9 @@ static void hs_build_bluetooth(void)
 {
     hs_header("蓝牙", "BLUETOOTH");
     lv_obj_t *row = hs_clickable_rect(s_parent, 0, 88, HS_W, 56, ACT_BT_TOGGLE, NULL);
-    hs_label(row, 20, 17, 230, "蓝牙开关", harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *bt_name = hs_label(row, 20, 13, 230, "蓝牙开关",
+                                 harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_LEFT);
+    hs_scale_item_label(bt_name, false);
     s_bt_state_toggle = harmonia_toggle_create(row, HS_RIGHT_X - HARMONIA_TOGGLE_WIDTH,
                                                 (56 - HARMONIA_TOGGLE_HEIGHT) / 2, bt_service_is_enabled());
     s_bt_shown_on = -1;
@@ -860,16 +1074,21 @@ static void hs_build_power(void)
     hs_header("电源管理", "POWER");
     /* 这两行只读；动态值标签直接放在行容器里，避免再叠一层静态占位文本。 */
     lv_obj_t *row_charge = hs_hit(s_parent, 0, 88, HS_W, 54, -1, NULL);
-    hs_label(row_charge, 20, 16, 190, "当前充电状态", harmonia_font_cjk(),
-             s_pal.ink, LV_TEXT_ALIGN_LEFT);
-    s_power_charge_text = hs_label(row_charge, 186, 16, 250, "…", harmonia_font_cjk(),
-                                   s_pal.orange, LV_TEXT_ALIGN_RIGHT);
+    lv_obj_t *charge_name = hs_label(row_charge, 20, 12, 190, "当前充电状态", harmonia_font_cjk(),
+                                     s_pal.ink, LV_TEXT_ALIGN_LEFT);
+    hs_scale_item_label(charge_name, false);
+    s_power_charge_text = hs_label(row_charge, 186, 12, 250, "…", harmonia_font_cjk(),
+                                   s_pal.ink, LV_TEXT_ALIGN_RIGHT);
+    hs_scale_item_label(s_power_charge_text, true);
     hs_rect(s_parent, HS_COL_X, 141, HS_W - 2 * HS_COL_X, 1, s_pal.secondary);
     lv_obj_t *row_volt = hs_hit(s_parent, 0, 142, HS_W, 54, -1, NULL);
-    hs_label(row_volt, 20, 16, 190, "电池电压", harmonia_font_cjk(),
-             s_pal.ink, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *volt_name = hs_label(row_volt, 20, 12, 190, "电池电压", harmonia_font_cjk(),
+                                   s_pal.ink, LV_TEXT_ALIGN_LEFT);
+    hs_scale_item_label(volt_name, false);
     s_power_voltage_text = hs_label(row_volt, 186, 16, 250, "", harmonia_font_cjk(),
-                                    s_pal.orange, LV_TEXT_ALIGN_RIGHT);
+                                    s_pal.ink, LV_TEXT_ALIGN_RIGHT);
+    lv_obj_set_y(s_power_voltage_text, 12);
+    hs_scale_item_label(s_power_voltage_text, true);
     hs_rect(s_parent, HS_COL_X, 195, HS_W - 2 * HS_COL_X, 1, s_pal.secondary);
     s_power_last_ms = 0;
     hs_refresh_power_values(true);
@@ -888,48 +1107,12 @@ static void hs_build_power(void)
 
 static void hs_show_theme_list(void)
 {
-    lv_obj_t *box = hs_modal_begin(380, 196, "选择主题");
-    s_modal_kind = HS_MODAL_THEME_LIST;
-    for (int i = 0; i < HS_THEME_COUNT; ++i) {
-        int y = 49 + i * 45;
-        lv_obj_t *item = hs_clickable_rect(box, 10, y, 360, 41,
-                                           ACT_THEME_ITEM + i, NULL);
-        char txt[48];
-        snprintf(txt, sizeof(txt), "%s%s", (i == s_theme_idx) ? "当前 / " : "", k_theme_names[i]);
-        hs_label(item, 10, 10, 320, txt, harmonia_font_cjk(),
-                 (i == s_theme_idx) ? s_pal.orange : s_pal.ink, LV_TEXT_ALIGN_LEFT);
-        hs_rect(box, 16, y + 42, 348, 1, s_pal.secondary);
-    }
-    hs_label(box, 18, 143, 344, "点击名称即可直接切换主题", harmonia_font_cjk(),
-             s_pal.mid_grey, LV_TEXT_ALIGN_LEFT);
+    hs_show_option_list(HS_LIST_THEME, "切换主题");
 }
 
 static void hs_show_clock_list(void)
 {
-    lv_obj_t *box = hs_modal_begin(380, 250, "待机时钟风格");
-    s_modal_kind = HS_MODAL_CLOCK_LIST;
-    bool cur = watchface_get_awake_style();
-    for (int i = 0; i < HS_CLOCK_COUNT; ++i) {
-        int y = 49 + i * 45;
-        lv_obj_t *item = hs_clickable_rect(box, 10, y, 360, 41,
-                                           ACT_CLOCK_ITEM + i, NULL);
-        char txt[48];
-        snprintf(txt, sizeof(txt), "%s%s", ((i != 0) == cur) ? "当前 / " : "", k_clock_names[i]);
-        hs_label(item, 10, 10, 320, txt, harmonia_font_cjk(),
-                 ((i != 0) == cur) ? s_pal.orange : s_pal.ink, LV_TEXT_ALIGN_LEFT);
-        hs_rect(box, 16, y + 42, 348, 1, s_pal.secondary);
-    }
-    lv_obj_t *close = hs_clickable_rect(box, 18, 192, 344, 38, ACT_MODAL_CANCEL, NULL);
-    lv_obj_set_style_border_color(close, hs_col(s_pal.ink), 0);
-    lv_obj_set_style_border_width(close, 1, 0);
-    lv_obj_t *cl = lv_label_create(close);
-    lv_obj_remove_style_all(cl);
-    lv_obj_set_size(cl, 344, 24);
-    lv_obj_set_pos(cl, 0, 7);
-    lv_obj_set_style_text_font(cl, harmonia_font_cjk(), 0);
-    lv_obj_set_style_text_color(cl, hs_col(s_pal.ink), 0);
-    lv_obj_set_style_text_align(cl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_text(cl, "关闭");
+    hs_show_option_list(HS_LIST_CLOCK, "待机时钟风格");
 }
 
 static void hs_build_theme(void)
@@ -986,16 +1169,86 @@ static void hs_build_about(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/* 页面：日期时间                                                              */
+/* ------------------------------------------------------------------------- */
+
+static void hs_refresh_time_values(bool force)
+{
+    if (s_time_date_text == NULL || s_time_clock_text == NULL ||
+        s_time_tz_text == NULL || s_time_fmt_text == NULL) {
+        return;
+    }
+    uint32_t now = lv_tick_get();
+    if (!force && (uint32_t)(now - s_time_last_ms) < 1000u) {
+        return;
+    }
+    s_time_last_ms = now;
+
+    rtc_time_t t;
+    memset(&t, 0, sizeof(t));
+    bool ok = rtc_is_ready() && rtc_get_time(&t) == ESP_OK && rtc_time_is_sane(&t);
+    char buf[24];
+    if (ok) {
+        time_date_format_date(&t, buf, sizeof(buf));
+    } else {
+        snprintf(buf, sizeof(buf), "---- -- --");
+    }
+    lv_label_set_text(s_time_date_text, buf);
+    if (ok) {
+        time_date_format_time(&t, buf, sizeof(buf));
+    } else {
+        snprintf(buf, sizeof(buf), "--:--:--");
+    }
+    lv_label_set_text(s_time_clock_text, buf);
+    time_date_format_tz(config_store_get_tz_offset_min(), buf, sizeof(buf));
+    lv_label_set_text(s_time_tz_text, buf);
+    lv_label_set_text(s_time_fmt_text,
+                      config_store_get_time_24h() ? "24 小时制" : "12 小时制");
+}
+
+static lv_obj_t *hs_time_row(int y, const char *name, int action, lv_obj_t **value_out)
+{
+    lv_obj_t *row = hs_clickable_rect(s_parent, 0, y, HS_W, 54, action, NULL);
+    lv_obj_t *name_lbl = hs_label(row, 20, 12, 150, name, harmonia_font_cjk(),
+                                  s_pal.ink, LV_TEXT_ALIGN_LEFT);
+    hs_scale_item_label(name_lbl, false);
+    lv_obj_t *value_lbl = hs_label(row, 160, 12, 276, "--", harmonia_font_cjk(),
+                                   s_pal.ink, LV_TEXT_ALIGN_RIGHT);
+    /* 此页右值列宽 276px，缩放锚点随之放在右边缘。 */
+    lv_obj_set_style_transform_zoom(value_lbl, 384, 0);
+    lv_obj_set_style_transform_pivot_x(value_lbl, 276, 0);
+    lv_obj_set_style_transform_pivot_y(value_lbl, 0, 0);
+    *value_out = value_lbl;
+    hs_rect(s_parent, HS_COL_X, y + 53, HS_W - 2 * HS_COL_X, 1, s_pal.secondary);
+    return row;
+}
+
+static void hs_build_time(void)
+{
+    hs_header("日期时间", "DATE / TIME");
+    hs_time_row(88, "设置日期", ACT_TIME_DATE, &s_time_date_text);
+    hs_time_row(142, "时间设置", ACT_TIME_TIME, &s_time_clock_text);
+    hs_time_row(196, "时区设置", ACT_TIME_TZ, &s_time_tz_text);
+    hs_time_row(250, "时间格式", ACT_TIME_FORMAT, &s_time_fmt_text);
+    hs_label(s_parent, 20, 327, 420,
+             "点击右侧的值可设置日期、时间与时区。\n"
+             "RTC 使用本地墙钟时间；改时区会保持绝对时刻不变。",
+             harmonia_font_cjk(), s_pal.mid_grey, LV_TEXT_ALIGN_LEFT);
+    s_time_last_ms = 0;
+    hs_refresh_time_values(true);
+}
+
+/* ------------------------------------------------------------------------- */
 /* 根九宫格                                                                    */
 /* ------------------------------------------------------------------------- */
 
 static const int k_root_actions[9] = {
     ACT_OPEN_PLAYBACK, ACT_OPEN_AUDIO, ACT_OPEN_BLUETOOTH,
     ACT_OPEN_DISPLAY, ACT_OPEN_POWER, ACT_OPEN_THEME,
-    -1, ACT_OPEN_ENCLAVE, ACT_OPEN_ABOUT
+    ACT_OPEN_TIME, ACT_OPEN_ENCLAVE, ACT_OPEN_ABOUT
 };
 static const char *const k_root_names[9] = {
-    "播放", "音频输出", "蓝牙", "显示", "电源管理", "主题", "", "飞地", "关于"
+    "播放", "音频输出", "蓝牙", "显示", "电源管理", "主题", "日期时间", "飞地", "关于"
 };
 
 static void hs_build_root(void)
@@ -1041,6 +1294,7 @@ static void hs_build_root(void)
         case 3: icon = LV_SYMBOL_IMAGE; break;
         case 4: icon = LV_SYMBOL_POWER; break;
         case 5: icon = LV_SYMBOL_EYE_OPEN; break;
+        case 6: icon = LV_SYMBOL_BELL; break;
         case 7: icon = LV_SYMBOL_UPLOAD; break;
         case 8: icon = LV_SYMBOL_LIST; break;
         default: break;
@@ -1064,6 +1318,7 @@ static void hs_build_current(void)
     case HS_PAGE_DISPLAY: hs_build_display(); break;
     case HS_PAGE_POWER: hs_build_power(); break;
     case HS_PAGE_THEME: hs_build_theme(); break;
+    case HS_PAGE_TIME: hs_build_time(); break;
     case HS_PAGE_ENCLAVE: hs_build_enclave(); break;
     case HS_PAGE_ABOUT: hs_build_about(); break;
     default: hs_build_root(); break;
@@ -1080,6 +1335,10 @@ static void hs_rebuild(void)
     s_bt_shown_on = -1;
     s_power_charge_text = NULL;
     s_power_voltage_text = NULL;
+    s_time_date_text = NULL;
+    s_time_clock_text = NULL;
+    s_time_tz_text = NULL;
+    s_time_fmt_text = NULL;
     hs_palette_apply();
     lv_obj_set_style_bg_color(s_parent, hs_col(s_pal.paper), 0);
     lv_obj_set_style_bg_opa(s_parent, LV_OPA_COVER, 0);
@@ -1111,8 +1370,37 @@ static void hs_enter_enclave(void)
         hs_rebuild();
         return;
     }
-    ui_toast_show("正在重启进入飞地…");
-    /* fw_switch_to_inner 已写 RTC 请求位，随后重启；此处不销毁 LVGL 对象。 */
+
+    /* 请求位已写好。重启前先铺一帧不透明引导画面，避免停在旧设置页或黑屏；
+       随后主动重启，app_main 会消费 RTC 请求位并进入安全飞地分支。 */
+    lv_obj_t *cover = lv_obj_create(s_parent);
+    lv_obj_remove_style_all(cover);
+    lv_obj_set_pos(cover, 0, 0);
+    lv_obj_set_size(cover, HS_W, HS_H);
+    lv_obj_set_style_bg_color(cover, hs_col(s_pal.paper), 0);
+    lv_obj_set_style_bg_opa(cover, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(cover, 0, 0);
+    lv_obj_add_flag(cover, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(cover, LV_OBJ_FLAG_SCROLLABLE);
+
+    hs_label(cover, 24, 26, 412, "和声 / 系统切换", harmonia_font_cjk(),
+             s_pal.ink, LV_TEXT_ALIGN_LEFT);
+    hs_rect(cover, 0, 54, HS_W, 2, s_pal.ink);
+    hs_label(cover, 24, 94, 412, "03", harmonia_font_num(),
+             s_pal.orange, LV_TEXT_ALIGN_LEFT);
+    hs_label(cover, 24, 176, 412, "正在进入安全飞地", harmonia_font_cjk(),
+             s_pal.ink, LV_TEXT_ALIGN_LEFT);
+    hs_label(cover, 24, 210, 412, "正在保存状态并重启播放器", harmonia_font_cjk(),
+             s_pal.mid_grey, LV_TEXT_ALIGN_LEFT);
+    hs_rect(cover, 24, 292, 64, 8, s_pal.orange);
+    hs_rect(cover, 92, 292, 340, 8, s_pal.secondary);
+    hs_label(cover, 24, 322, 412, "播放现场已保存 / 正在重启…", harmonia_font_cjk(),
+             s_pal.mid_grey, LV_TEXT_ALIGN_LEFT);
+
+    /* 让全屏提示真实上屏后再进入阻塞延时；复位期间 AMOLED 保持这一帧。 */
+    lv_refr_now(NULL);
+    vTaskDelay(pdMS_TO_TICKS(400));
+    esp_restart();
 }
 
 static void hs_action_cb(lv_event_t *e)
@@ -1190,6 +1478,15 @@ static void hs_action_cb(lv_event_t *e)
         hs_rebuild();
         return;
     }
+    if (action >= ACT_LIST_ITEM) {
+        hs_list_kind_t kind = s_list_kind;
+        int idx = (int)(action - ACT_LIST_ITEM);
+        hs_modal_close();
+        hs_list_apply(kind, idx);
+        /* 普通选项当场生效并重建；直通/主题/飞地等会另开确认或等待重启。 */
+        if (s_modal == NULL) hs_rebuild();
+        return;
+    }
 
     switch (action) {
     case ACT_ROOT_BACK:
@@ -1204,11 +1501,17 @@ static void hs_action_cb(lv_event_t *e)
     case ACT_OPEN_DISPLAY: hs_page_enter(HS_PAGE_DISPLAY); return;
     case ACT_OPEN_POWER: hs_page_enter(HS_PAGE_POWER); return;
     case ACT_OPEN_THEME: hs_page_enter(HS_PAGE_THEME); return;
+    case ACT_OPEN_TIME: hs_page_enter(HS_PAGE_TIME); return;
     case ACT_OPEN_ENCLAVE: hs_page_enter(HS_PAGE_ENCLAVE); return;
     case ACT_OPEN_ABOUT: hs_page_enter(HS_PAGE_ABOUT); return;
 
-    case ACT_PLAY_LOOP: hs_cycle_loop(); hs_rebuild(); return;
-    case ACT_PLAY_MODE: hs_toggle_play_mode(); hs_rebuild(); return;
+    case ACT_TIME_DATE: time_date_popup_show_date(); return;
+    case ACT_TIME_TIME: time_date_popup_show_time(); return;
+    case ACT_TIME_TZ: time_date_popup_show_tz(); return;
+    case ACT_TIME_FORMAT: hs_show_option_list(HS_LIST_TIME_FORMAT, "时间格式"); return;
+
+    case ACT_PLAY_LOOP: hs_show_option_list(HS_LIST_LOOP, "循环模式"); return;
+    case ACT_PLAY_MODE: hs_show_option_list(HS_LIST_PLAY_MODE, "播放模式"); return;
     case ACT_PLAY_DET_RANDOM:
         s_det_random = !s_det_random;
         config_store_set_shuffle_deterministic(s_det_random);
@@ -1216,12 +1519,12 @@ static void hs_action_cb(lv_event_t *e)
         ui_toast_show(s_det_random ? "确定性随机 / 开" : "确定性随机 / 关");
         hs_rebuild();
         return;
-    case ACT_PLAY_SLEEP: hs_cycle_sleep(); hs_rebuild(); return;
+    case ACT_PLAY_SLEEP: hs_show_option_list(HS_LIST_SLEEP, "睡眠定时"); return;
 
-    case ACT_AUDIO_OUTPUT: hs_output_tap(); return;
-    case ACT_AUDIO_GAIN: hs_hp_gain_tap(); return;
-    case ACT_AUDIO_SOUND: hs_cycle_sound(); hs_rebuild(); return;
-    case ACT_AUDIO_FILTER: hs_cycle_filter(); hs_rebuild(); return;
+    case ACT_AUDIO_OUTPUT: hs_show_option_list(HS_LIST_OUTPUT, "输出模式"); return;
+    case ACT_AUDIO_GAIN: hs_show_option_list(HS_LIST_HP_GAIN, "耳机增益"); return;
+    case ACT_AUDIO_SOUND: hs_show_option_list(HS_LIST_SOUND, "音效模式"); return;
+    case ACT_AUDIO_FILTER: hs_show_option_list(HS_LIST_FILTER, "过采样滤波"); return;
     case ACT_AUDIO_UNLOCK:
         if (config_store_get_volume_unlock()) {
             hs_unlock_apply_off();
@@ -1241,9 +1544,9 @@ static void hs_action_cb(lv_event_t *e)
     }
     case ACT_BT_LIST: hs_show_bt_list(); return;
 
-    case ACT_DISPLAY_OFF: hs_cycle_screen_off(); hs_rebuild(); return;
-    case ACT_DISPLAY_LYRIC_OFF: hs_cycle_lyrics_off(); hs_rebuild(); return;
-    case ACT_DISPLAY_ROTATE: hs_cycle_rotation(); hs_rebuild(); return;
+    case ACT_DISPLAY_OFF: hs_show_option_list(HS_LIST_SCREEN_OFF, "屏幕超时"); return;
+    case ACT_DISPLAY_LYRIC_OFF: hs_show_option_list(HS_LIST_LYRICS_OFF, "歌词显示超时"); return;
+    case ACT_DISPLAY_ROTATE: hs_show_option_list(HS_LIST_ROTATE, "旋转方向"); return;
 
     case ACT_POWER_CARE: {
         bool on = !config_store_get_batt_care();
@@ -1309,6 +1612,8 @@ void harmonia_settings_tick(void)
         hs_refresh_bt_state(false);
     } else if (s_page == HS_PAGE_POWER) {
         hs_refresh_power_values(false);
+    } else if (s_page == HS_PAGE_TIME) {
+        hs_refresh_time_values(false);
     }
 }
 
@@ -1323,4 +1628,8 @@ void harmonia_settings_cleanup(void)
     s_bt_state_toggle = NULL;
     s_power_charge_text = NULL;
     s_power_voltage_text = NULL;
+    s_time_date_text = NULL;
+    s_time_clock_text = NULL;
+    s_time_tz_text = NULL;
+    s_time_fmt_text = NULL;
 }

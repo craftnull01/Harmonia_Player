@@ -10,20 +10,27 @@
 #include "core/hardware/bt/bt_service.h"
 #include "core/hardware/display.h"
 #include "core/hardware/rtc.h"
+#include "core/image/cover_jpeg.h"
+#include "core/image/default_cover.h"
+#include "core/music/cover_art.h"
 #include "core/music/lyrics.h"
+#include "core/music/song_meta.h"
 #include "core/player/player_controller.h"
 #include "core/storage/bt_store.h"
 #include "core/storage/config_store.h"
 #include "core/storage/playlist.h"
 #include "core/storage/song_sort.h"
 #include "core/system/fw_switch.h"
+#include "core/ui/lvgl_port.h"
 #include "core/utils/boot_trace.h"
 #include "core/utils/power_service.h"
 #include "core/utils/sleep_timer.h"
+#include "core/utils/task_psram.h"
 #include "ui/app.h"
 #include "ui/harmonia_fonts/harmonia_fonts.h"
 #include "ui/harmonia_settings.h"
 #include "ui/harmonia_toggle.h"
+#include "ui/toast.h"
 #include "ui/watchface.h"
 
 #include <math.h>
@@ -173,6 +180,7 @@ typedef enum {
     PAGE_CONTROL,
     PAGE_LIBRARY,
     PAGE_LYRICS,
+    PAGE_COVER,
     PAGE_SETTINGS,
 } harmonia_page_t;
 
@@ -181,6 +189,7 @@ typedef enum {
     SHEET_CONTROL,
     SHEET_LIBRARY,
     SHEET_LYRICS,
+    SHEET_COVER,
 } sheet_kind_t;
 
 /* ------------------------------------------------------------------ */
@@ -239,8 +248,29 @@ static lv_point_t s_sheet_touch_start;
 static lv_indev_t *s_sheet_indev;
 static lv_obj_t *s_overlay;
 static lv_obj_t *s_confirm;
-static lv_obj_t *s_toast;
-static uint32_t s_toast_until;
+
+/* 播放页右侧左滑的全屏封面。图像解码在低优先级 PSRAM 栈任务中完成，
+ * LVGL 任务只持有当前显示图和缓存的所有权；关闭抽屉时保留一张已解码封面，
+ * 再次打开同一首歌可以直接显示。 */
+#define COVER_VIEW_START_MIN_X   300
+#define COVER_VIEW_START_MIN_Y   40
+#define COVER_VIEW_START_MAX_Y   286
+#define COVER_VIEW_PATH_MAX      512
+#define COVER_VIEW_TASK_STACK    (8 * 1024)
+#define COVER_VIEW_TASK_PRIO     1 /* 低于音频播放任务，后台读卡/解码不抢实时播放 */
+#define COVER_VIEW_TASK_CORE     1
+static lv_obj_t *s_cover_img;
+static lv_image_dsc_t s_cover_dsc;
+static bool s_cover_dsc_owned;
+static bool s_cover_cache_valid;
+static bool s_cover_ui_synced;
+static uint32_t s_cover_cache_global;
+static char s_cover_cache_path[COVER_VIEW_PATH_MAX];
+static TaskHandle_t s_cover_task;
+static uint32_t s_cover_req_gen;
+static uint32_t s_cover_req_global;
+static bool s_cover_pending_valid;
+static char s_cover_req_path[COVER_VIEW_PATH_MAX];
 
 /* 控制中心 */
 static lv_obj_t *s_cc_time;
@@ -320,6 +350,7 @@ static uint32_t s_lyr_window_count;
 static lv_obj_t *s_set_val[9];
 
 static void settings_open(void);
+static void cover_view_on_destroy(void);
 
 /* ------------------------------------------------------------------ */
 /* 基础 UI 工具                                                        */
@@ -450,6 +481,7 @@ static void events_bubble_recursive(lv_obj_t *obj)
 
 static void overlay_clear_refs(void)
 {
+    s_cover_img = NULL;
     s_cc_time = NULL;
     s_cc_date = NULL;
     s_cc_bat = NULL;
@@ -512,6 +544,9 @@ static void lyrics_scroll_anim_exec(void *var, int32_t v);
 static void overlay_destroy_only(void)
 {
     harmonia_settings_cleanup();
+    /* 先让在途封面解码失效并断开图像控件引用，再删覆盖层；已解码的缓存保留，
+     * 避免关闭/重新打开时反复解码同一张封面。 */
+    cover_view_on_destroy();
     if (s_confirm != NULL) {
         lv_obj_del(s_confirm);
         s_confirm = NULL;
@@ -588,6 +623,9 @@ static void sheet_apply_progress(sheet_kind_t kind, int progress)
     case SHEET_LYRICS:
         y = SHEET_TRAVEL - progress; /* 从底边上滑 */
         break;
+    case SHEET_COVER:
+        x = SHEET_TRAVEL - progress; /* 从右边左滑 */
+        break;
     default:
         return;
     }
@@ -655,6 +693,8 @@ static void sheet_close_animated(void)
         kind = SHEET_LIBRARY;
     } else if (s_page == PAGE_LYRICS) {
         kind = SHEET_LYRICS;
+    } else if (s_page == PAGE_COVER) {
+        kind = SHEET_COVER;
     }
     if (kind == SHEET_NONE) {
         overlay_close_to_main();
@@ -715,36 +755,19 @@ static void sheet_drag_update(int x, int y)
     case SHEET_LYRICS:
         progress = s_sheet_from_main ? -dy : (SHEET_TRAVEL - dy);
         break;
+    case SHEET_COVER:
+        progress = s_sheet_from_main ? -dx : (SHEET_TRAVEL - dx);
+        break;
     default:
         return;
     }
     sheet_apply_progress(s_sheet_drag_kind, progress);
 }
 
-/* 底部 Toast：主定时器负责到期删除，避免额外 LVGL timer。 */
+/* 主界面与设置统一走全局 Toast：黑底白字、小圆角，固定两秒后渐隐。 */
 static void toast_show(const char *text)
 {
-    if (s_toast != NULL) {
-        lv_obj_del(s_toast);
-        s_toast = NULL;
-    }
-    if (text == NULL || text[0] == '\0') {
-        return;
-    }
-    s_toast = lv_label_create(lv_scr_act());
-    lv_obj_set_style_bg_color(s_toast, cc(HC_INK), 0);
-    lv_obj_set_style_bg_opa(s_toast, LV_OPA_COVER, 0);
-    lv_obj_set_style_text_color(s_toast, cc(HC_PAPER), 0);
-    /* Toast 可能包含预设名，走带 NPF 兜底的中文字库避免生僻字缺字。 */
-    lv_obj_set_style_text_font(s_toast, harmonia_font_cjk(), 0);
-    lv_obj_set_style_pad_left(s_toast, 12, 0);
-    lv_obj_set_style_pad_right(s_toast, 12, 0);
-    lv_obj_set_style_pad_top(s_toast, 8, 0);
-    lv_obj_set_style_pad_bottom(s_toast, 8, 0);
-    lv_obj_set_style_radius(s_toast, 0, 0);
-    lv_label_set_text(s_toast, text);
-    lv_obj_align(s_toast, LV_ALIGN_BOTTOM_MID, 0, -14);
-    s_toast_until = lv_tick_get() + 1800u;
+    ui_toast_show(text);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1089,6 +1112,209 @@ static void next_cb(lv_event_t *e)
 }
 
 static void gesture_cb(lv_event_t *e);
+
+/* ------------------------------------------------------------------ */
+/* 全屏封面：后台异步解码，右滑跟手关闭                                */
+/* ------------------------------------------------------------------ */
+static void cover_view_task(void *arg)
+{
+    (void)arg;
+    char path[COVER_VIEW_PATH_MAX];
+
+    while (true) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+
+        lvgl_port_lock(-1);
+        uint32_t gen = s_cover_req_gen;
+        uint32_t target = s_cover_req_global;
+        snprintf(path, sizeof(path), "%s", s_cover_req_path);
+        bool active = s_cover_pending_valid && s_page == PAGE_COVER && s_cover_img != NULL;
+        lvgl_port_unlock();
+        if (!active || path[0] == '\0') {
+            continue;
+        }
+
+        /* .npd 内嵌封面优先；缺失时回退音频文件内嵌/同目录封面。读卡和大图
+         * 软件解码都在这个低优先级任务里做，不占用 LVGL/音频任务的执行时间。 */
+        song_meta_t meta;
+        if (song_meta_load(path, &meta) != ESP_OK) {
+            song_meta_free(&meta);
+        }
+        if (meta.jpeg_data == NULL || meta.jpeg_len == 0) {
+            uint8_t *art = NULL;
+            uint32_t art_len = 0;
+            if (cover_art_find(path, &art, &art_len) == ESP_OK) {
+                meta.jpeg_data = art;
+                meta.jpeg_len = art_len;
+            }
+        }
+
+        lv_image_dsc_t decoded = {0};
+        bool have_cover = false;
+        if (meta.jpeg_data != NULL && meta.jpeg_len > 0 &&
+            cover_jpeg_decode_fit(meta.jpeg_data, meta.jpeg_len, HW, HH, &decoded) == ESP_OK) {
+            have_cover = true;
+        }
+
+        /* 快切、关闭封面层或重新打开都会让请求代号变化；旧结果既不显示也不
+         * 释放当前屏上的图片。两次校验路径防止同一编号的列表重建后串封面。 */
+        const char *now_path = player_controller_get_current_path();
+        player_controller_status_t st;
+        player_controller_get_status(&st);
+        if (st.cur_global != target || now_path == NULL || strcmp(now_path, path) != 0) {
+            if (have_cover) {
+                cover_jpeg_free(&decoded);
+            }
+            song_meta_free(&meta);
+            continue;
+        }
+
+        lvgl_port_lock(-1);
+        now_path = player_controller_get_current_path();
+        player_controller_get_status(&st);
+        bool still_valid = s_cover_pending_valid && gen == s_cover_req_gen &&
+                           s_page == PAGE_COVER && s_overlay != NULL && s_cover_img != NULL &&
+                           st.cur_global == target && now_path != NULL && strcmp(now_path, path) == 0;
+        if (still_valid) {
+            lv_image_dsc_t old = s_cover_dsc;
+            bool old_owned = s_cover_dsc_owned;
+            if (have_cover) {
+                s_cover_dsc = decoded;
+                s_cover_dsc_owned = true;
+                memset(&decoded, 0, sizeof(decoded));
+            } else {
+                memset(&s_cover_dsc, 0, sizeof(s_cover_dsc));
+                s_cover_dsc_owned = false;
+            }
+            /* 先让控件指向新图/默认图，再释放旧图，避免短暂悬空指针。 */
+            lv_img_set_src(s_cover_img, have_cover ? &s_cover_dsc : default_cover_img());
+            if (old_owned) {
+                cover_jpeg_free(&old);
+            }
+            s_cover_ui_synced = true;
+            s_cover_cache_valid = true;
+            s_cover_cache_global = target;
+            snprintf(s_cover_cache_path, sizeof(s_cover_cache_path), "%s", path);
+            s_cover_pending_valid = false;
+        }
+        lvgl_port_unlock();
+
+        if (have_cover) {
+            cover_jpeg_free(&decoded);
+        }
+        song_meta_free(&meta);
+    }
+}
+
+/* 仅在 LVGL 任务里调用：覆盖层被销毁时让在途解码失效，并断开控件引用。
+ * 已解码的 PSRAM 图片保留为一张缓存，不随每次关闭释放。 */
+static void cover_view_on_destroy(void)
+{
+    s_cover_req_gen++;
+    s_cover_pending_valid = false;
+    s_cover_ui_synced = false;
+    s_cover_img = NULL;
+    s_cover_req_path[0] = '\0';
+}
+
+/* 仅在 LVGL 任务里调用：根据当前曲目显示缓存或发起一次新的异步解码。
+ * 每 33ms 调用也只会排一次后台任务，不会在每一帧重复 notify。 */
+static void cover_view_update(void)
+{
+    if (s_page != PAGE_COVER || s_overlay == NULL || s_cover_img == NULL) {
+        return;
+    }
+    const char *cur = player_controller_get_current_path();
+    player_controller_status_t st;
+    player_controller_get_status(&st);
+    char wanted[COVER_VIEW_PATH_MAX];
+    snprintf(wanted, sizeof(wanted), "%s", cur != NULL ? cur : "");
+
+    if (s_cover_cache_valid && s_cover_cache_global == st.cur_global &&
+        strcmp(s_cover_cache_path, wanted) == 0) {
+        if (!s_cover_ui_synced) {
+            lv_img_set_src(s_cover_img, s_cover_dsc_owned ? &s_cover_dsc : default_cover_img());
+            s_cover_ui_synced = true;
+        }
+        return;
+    }
+
+    if (s_cover_pending_valid && s_cover_req_global == st.cur_global &&
+        strcmp(s_cover_req_path, wanted) == 0) {
+        return; /* 当前歌曲已经在后台读取/解码，继续显示默认图待替换 */
+    }
+
+    /* 换歌或首次打开：先显示默认封面，再作废旧缓存/旧请求。 */
+    lv_img_set_src(s_cover_img, default_cover_img());
+    s_cover_ui_synced = false;
+    if (s_cover_dsc_owned) {
+        cover_jpeg_free(&s_cover_dsc);
+        s_cover_dsc_owned = false;
+    }
+    s_cover_cache_valid = false;
+    s_cover_req_gen++;
+    s_cover_pending_valid = false;
+    s_cover_req_path[0] = '\0';
+    if (wanted[0] == '\0') {
+        /* 没有当前曲目就停用缓存；下一次曲目路径出现时会重新走加载分支。 */
+        s_cover_cache_valid = true;
+        s_cover_cache_global = st.cur_global;
+        s_cover_cache_path[0] = '\0';
+        s_cover_ui_synced = true;
+        return;
+    }
+
+    if (s_cover_task == NULL) {
+        BaseType_t created = task_create_psram_stack(cover_view_task, "cover_view",
+                                                      COVER_VIEW_TASK_STACK, NULL,
+                                                      COVER_VIEW_TASK_PRIO, &s_cover_task,
+                                                      COVER_VIEW_TASK_CORE);
+        if (created != pdPASS) {
+            s_cover_task = NULL;
+            ESP_LOGW(TAG, "create cover view task failed, fall back to default cover");
+            /* 记录为默认图，避免每帧重试创建任务；换歌/重开后再试。 */
+            s_cover_cache_valid = true;
+            s_cover_cache_global = st.cur_global;
+            snprintf(s_cover_cache_path, sizeof(s_cover_cache_path), "%s", wanted);
+            s_cover_ui_synced = true;
+            return;
+        }
+    }
+
+    s_cover_req_global = st.cur_global;
+    snprintf(s_cover_req_path, sizeof(s_cover_req_path), "%s", wanted);
+    s_cover_pending_valid = true;
+    xTaskNotifyGive(s_cover_task);
+}
+
+static void cover_tap_cb(lv_event_t *e)
+{
+    (void)e;
+    s_sheet_armed = false;
+    sheet_close_animated();
+}
+
+static void cover_open(void)
+{
+    overlay_destroy_only();
+    s_page = PAGE_COVER;
+    make_overlay();
+    /* 全屏封面必须是纯黑底：非方形图等比适配后，两侧/上下留黑而不是露旧画面。 */
+    lv_obj_set_style_bg_color(s_overlay, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_overlay, LV_OPA_COVER, 0);
+    lv_obj_add_flag(s_overlay, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_overlay, gesture_cb, LV_EVENT_ALL, NULL);
+    lv_obj_add_event_cb(s_overlay, cover_tap_cb, LV_EVENT_CLICKED, NULL);
+
+    s_cover_img = lv_img_create(s_overlay);
+    lv_img_set_src(s_cover_img, default_cover_img());
+    lv_image_set_inner_align(s_cover_img, LV_IMAGE_ALIGN_CENTER);
+    lv_obj_set_pos(s_cover_img, 0, 0);
+    lv_obj_set_size(s_cover_img, HW, HH);
+    lv_obj_remove_flag(s_cover_img, LV_OBJ_FLAG_SCROLLABLE);
+    s_cover_ui_synced = false;
+    cover_view_update();
+}
 
 static void build_main_screen(lv_obj_t *scr)
 {
@@ -3164,7 +3390,7 @@ static void gesture_cb(lv_event_t *e)
             return;
         }
         if (s_page != PAGE_MAIN && s_page != PAGE_CONTROL &&
-            s_page != PAGE_LIBRARY && s_page != PAGE_LYRICS) {
+            s_page != PAGE_LIBRARY && s_page != PAGE_LYRICS && s_page != PAGE_COVER) {
             return;
         }
         lv_point_t pt;
@@ -3179,13 +3405,22 @@ static void gesture_cb(lv_event_t *e)
                 kind = SHEET_LIBRARY; /* 左缘右滑 → 曲库抽屉 */
             } else if (pt.y > 420) {
                 kind = SHEET_LYRICS; /* 下缘上滑 → 全屏歌词 */
+            } else if (pt.x >= COVER_VIEW_START_MIN_X && pt.y >= COVER_VIEW_START_MIN_Y &&
+                       pt.y <= COVER_VIEW_START_MAX_Y) {
+                /* 右侧频谱区左滑 → 当前歌曲全屏封面；避开顶部下拉、左侧曲库、
+                 * 底部歌词以及波形/进度触控区，横向滑走不会误触播放控制。 */
+                kind = SHEET_COVER;
             }
         } else if (s_page == PAGE_CONTROL) {
             kind = SHEET_CONTROL;
         } else if (s_page == PAGE_LIBRARY) {
             kind = SHEET_LIBRARY;
-        } else {
+        } else if (s_page == PAGE_LYRICS) {
             kind = SHEET_LYRICS;
+        } else if (s_page == PAGE_COVER) {
+            kind = SHEET_COVER;
+        } else {
+            return;
         }
         if (kind == SHEET_NONE) {
             return;
@@ -3255,6 +3490,8 @@ static void gesture_cb(lv_event_t *e)
             forward = (dx >= SHEET_EDGE_SLOP && dx > ady);
         } else if (kind == SHEET_LYRICS) {
             forward = (-dy >= SHEET_EDGE_SLOP && -dy > adx);
+        } else if (kind == SHEET_COVER) {
+            forward = (-dx >= SHEET_EDGE_SLOP && -dx > ady);
         }
         if (!forward) {
             return;
@@ -3271,6 +3508,8 @@ static void gesture_cb(lv_event_t *e)
             library_open();
         } else if (kind == SHEET_LYRICS) {
             lyrics_open();
+        } else if (kind == SHEET_COVER) {
+            cover_open();
         }
         if (s_overlay == NULL) {
             return;
@@ -3289,7 +3528,8 @@ static void gesture_cb(lv_event_t *e)
     /* 已展开页面：反向滑动越过阈值后与主屏同一个状态机跟手收回。 */
     if ((kind == SHEET_CONTROL && s_page != PAGE_CONTROL) ||
         (kind == SHEET_LIBRARY && s_page != PAGE_LIBRARY) ||
-        (kind == SHEET_LYRICS && s_page != PAGE_LYRICS)) {
+        (kind == SHEET_LYRICS && s_page != PAGE_LYRICS) ||
+        (kind == SHEET_COVER && s_page != PAGE_COVER)) {
         s_sheet_armed = false;
         return;
     }
@@ -3301,6 +3541,8 @@ static void gesture_cb(lv_event_t *e)
         backward = (-dx >= grab_slop && -dx > ady);
     } else if (kind == SHEET_LYRICS) {
         backward = (dy >= grab_slop && dy > adx);
+    } else if (kind == SHEET_COVER) {
+        backward = (dx >= grab_slop && dx > ady);
     }
     if (!backward) {
         return;
@@ -3320,11 +3562,6 @@ static void gesture_cb(lv_event_t *e)
 static void harmonia_tick(lv_timer_t *timer)
 {
     (void)timer;
-    uint32_t now = lv_tick_get();
-    if (s_toast != NULL && (int32_t)(now - s_toast_until) >= 0) {
-        lv_obj_del(s_toast);
-        s_toast = NULL;
-    }
     /* 接管拖动后 LVGL 不再派发 PRESSING；由 33ms 主定时器持续读取触点位置跟手。 */
     if (s_sheet_dragging && s_sheet_indev != NULL) {
         lv_point_t pt;
@@ -3341,6 +3578,8 @@ static void harmonia_tick(lv_timer_t *timer)
         cc_refresh_clock(false);
     } else if (s_page == PAGE_LYRICS) {
         lyrics_update();
+    } else if (s_page == PAGE_COVER) {
+        cover_view_update();
     } else if (s_page == PAGE_SETTINGS) {
         harmonia_settings_tick();
     }
@@ -3379,8 +3618,6 @@ void main_ui_create(void)
     s_ui_visible = true;
     s_overlay = NULL;
     s_confirm = NULL;
-    s_toast = NULL;
-    s_toast_until = 0;
     s_status_force = true;
     s_last_status_ms = 0;
     s_last_battery_ms = 0;

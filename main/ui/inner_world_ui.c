@@ -4,7 +4,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/fonts/system_font.h"
 #include "core/hardware/audio/audio.h"
 #include "core/hardware/display.h"
 #include "core/storage/config_store.h"
@@ -13,16 +12,13 @@
 #include "core/system/usb_uac.h"
 #include "core/ui/lvgl_port.h"
 #include "core/utils/power_service.h"
-#include "core/utils/task_psram.h"
-#include "ui/confirm_dialog.h"
-#include "ui/grid_common.h"
+#include "ui/harmonia_fonts/harmonia_fonts.h"
+#include "ui/harmonia_settings.h"
 #include "ui/inner_world_play.h"
-#include "ui/list_common.h"
-#include "ui/notification_panel.h"
-#include "ui/status_bar.h"
 #include "ui/toast.h"
 
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -42,51 +38,33 @@
 static const char *TAG = "inner_world";
 
 /* ------------------------------------------------------------------ */
-/* 布局与配色                                                           */
+/* 布局：Harmonia 暖纸 / 夜墨（全部取当前主题色，不写死 RGB）             */
 /* ------------------------------------------------------------------ */
 
 #define IW_W  EXAMPLE_LCD_H_RES
 #define IW_H  EXAMPLE_LCD_V_RES
 
-#define IW_BG          lv_color_hex(0x000000)   /* 全屏底色：纯黑（不透明覆盖层） */
-#define IW_CARD        lv_color_hex(0x1E1E1E)   /* 深灰卡片 */
-#define IW_ACCENT      lv_color_hex(0xFFC000)   /* 强调色（主按钮）：黄 */
-#define IW_TEXT        lv_color_white()
-#define IW_DIM         lv_palette_main(LV_PALETTE_GREY)
-#define IW_OK          lv_color_hex(0x7DE08A)
-
-/* 两页的页面名（状态栏中间那行，随 tab 切换） */
-#define IW_TITLE_GRID  "安全飞地"
-#define IW_TITLE_PLAY  "播放控制"
-
-/* USB 传歌（MSC）全屏层的尺寸：沿用原来的居中卡片布局 */
-#define IW_USB_CARD_W  400
-#define IW_USB_CARD_H  240
-
-/* 启动 USB 栈的任务参数：栈必须放内部 RAM（SDMMC/TinyUSB 初始化都要内部
-   DMA 缓冲，PSRAM 栈任务在这类深调用里容易踩关缓存断言） */
+/* USB 栈启动任务：栈必须放内部 RAM（SDMMC/TinyUSB 初始化都要内部 DMA 缓冲）。 */
 #define IW_USB_TASK_STACK  (5 * 1024)
 #define IW_USB_TASK_PRIO   5
 
-/* 九宫格功能槽位编号（按下标索引到 s_cells[]，并决定排布顺序） */
+#define IW_RETURN_TEXT "回到交互域"
+
+/* 功能行编号（按下标索引到 s_cells[]）。 */
 typedef enum {
-    IW_CELL_UAC = 0,     /* 1 号位：USB声卡（UAC2） */
-    IW_CELL_USB_MSC,     /* 2 号位：USB传歌 */
-    IW_CELL_RESTART,     /* 9 号位：返回交互域 */
+    IW_CELL_UAC = 0,     /* USB声卡（UAC2） */
+    IW_CELL_USB_MSC,     /* USB存储（TinyUSB MSC） */
+    IW_CELL_RESTART,     /* 顶部返回交互域按钮 */
     IW_CELL_COUNT
 } iw_cell_id_t;
 
-/* ------------------------------------------------------------------ */
-/* 状态                                                                */
-/* ------------------------------------------------------------------ */
-
-static lv_obj_t *s_root = NULL;        /* 全屏根（tabview + 状态栏） */
-static lv_obj_t *s_tv = NULL;          /* 两页 tabview（0=功能页 1=播放页） */
+static lv_obj_t *s_root = NULL;        /* 全屏根（两页 tabview） */
+static lv_obj_t *s_tv = NULL;          /* 0=飞地功能页 1=USB声卡状态页 */
 static lv_obj_t *s_grid_page = NULL;   /* 第 1 页 */
 
 static iw_mode_t s_mode = IW_MODE_NONE;
 
-/* 九宫格里受"模式占用"影响的格子（返回交互域始终可用） */
+/* 受"模式占用"影响的行（返回交互域始终可用） */
 typedef struct {
     lv_obj_t *obj;
     const char *name;      /* Toast 里显示的功能名 */
@@ -95,22 +73,88 @@ typedef struct {
 
 static iw_cell_t s_cells[IW_CELL_COUNT];
 
-/* ---- USB 传歌（MSC）全屏层：它有自己的界面，不切第 2 页 ---- */
+static void iw_cell_click_cb(lv_event_t *e);
+
+/* ---- USB存储（MSC）全屏层 ---- */
 static lv_obj_t *s_usb_root = NULL;
 static lv_obj_t *s_usb_state = NULL;
 static lv_obj_t *s_usb_detail = NULL;
 static lv_timer_t *s_usb_poll_timer = NULL;
-static volatile bool s_usb_starting = false;   /* 防止连点重复起任务 */
+static volatile bool s_usb_starting = false;
 
-/* USB 声卡启动中标志（同理） */
+/* USB声卡启动中标志 */
 static volatile bool s_uac_starting = false;
 
-/* 模式轮询（500ms）：刷新播放页状态 + 把延迟的音量落盘 + EQ 名 */
+/* 模式轮询（500ms）：刷新 USB声卡连接状态 */
 static lv_timer_t *s_mode_timer = NULL;
+
+/* 返回交互域确认层（Harmonia 主题，懒创建） */
+static lv_obj_t *s_confirm = NULL;
 
 /* ------------------------------------------------------------------ */
 /* 小工具                                                              */
 /* ------------------------------------------------------------------ */
+
+static inline lv_color_t iw_col(uint8_t role)
+{
+    return lv_color_hex(harmonia_theme_color(role));
+}
+
+static void iw_rect(lv_obj_t *p, int x, int y, int w, int h, uint8_t role)
+{
+    lv_obj_t *o = lv_obj_create(p);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_size(o, w, h);
+    lv_obj_set_style_bg_color(o, iw_col(role), 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(o, 0, 0);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+}
+
+static lv_obj_t *iw_label(lv_obj_t *p, int x, int y, int w,
+                          const char *text, const lv_font_t *font,
+                          uint8_t role, lv_text_align_t align)
+{
+    lv_obj_t *o = lv_label_create(p);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_width(o, w);
+    lv_obj_set_height(o, LV_SIZE_CONTENT);
+    lv_obj_set_style_text_font(o, font, 0);
+    lv_obj_set_style_text_color(o, iw_col(role), 0);
+    lv_obj_set_style_text_align(o, align, 0);
+    lv_obj_set_style_text_line_space(o, 1, 0);
+    lv_label_set_long_mode(o, LV_LABEL_LONG_WRAP);
+    lv_label_set_text(o, text != NULL ? text : "");
+    return o;
+}
+
+/* 与播放设置一致的 16px→24px（+50%）变换；左右两列用各自的锚点。 */
+static void iw_scale_item_label(lv_obj_t *label, bool right_anchor)
+{
+    if (label == NULL) {
+        return;
+    }
+    lv_obj_set_style_transform_zoom(label, 384, 0);
+    lv_obj_set_style_transform_pivot_x(label, right_anchor ? 250 : 0, 0);
+    lv_obj_set_style_transform_pivot_y(label, 0, 0);
+}
+
+/* 透明热区：整行可点，但只由行上的更高层文字承载视觉。 */
+static lv_obj_t *iw_hit(lv_obj_t *p, int x, int y, int w, int h)
+{
+    lv_obj_t *o = lv_obj_create(p);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_size(o, w, h);
+    lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_radius(o, 0, 0);
+    lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    return o;
+}
 
 /* 把 SD 卡容量格式化成 "32.0 GB" / "512 MB" */
 static void format_capacity(uint64_t bytes, char *buf, size_t size)
@@ -131,49 +175,10 @@ static const char *iw_mode_name(iw_mode_t mode)
     case IW_MODE_UAC:
         return "USB声卡";
     case IW_MODE_MSC:
-        return "USB传歌";
+        return "USB存储";
     default:
         return "";
     }
-}
-
-/* ------------------------------------------------------------------ */
-/* 下拉控制中心（亮度 + 音量；蓝牙/设置按钮禁用）                        */
-/* ------------------------------------------------------------------ */
-
-/* 待落盘的 DAC 音量：拖动期间只改硬件，松手（或 500ms 静默）写一次 NVS。
-   ⚠ 与 usb_uac_poll 同一套做法：nvs_commit 会关 5~20ms 外部
-   缓存，拖动时每跨一档写一次会把 LVGL 帧预算吃穿（见 NVS_WRITE_BUDGET.md）。 */
-static volatile bool s_dac_vol_pending = false;
-static volatile uint8_t s_dac_vol = 0;
-
-/* 控制中心读音量：统一读 audio 的当前档位（三个入口最终都写它） */
-static uint8_t iw_ctrl_volume_get(void)
-{
-    return audio_get_volume_level();
-}
-
-/* 控制中心调音量：立即作用到 DAC 当前档位（USB 声卡的主机音量由 UAC
-   自己管，这里只改本机档位）。 */
-static void iw_ctrl_volume_set(uint8_t level)
-{
-    audio_set_volume_level(level);
-    s_dac_vol = level;
-    s_dac_vol_pending = true;
-}
-
-/* 松手/静默后落盘：写 USB 声卡模式的 NVS 键 */
-static void iw_ctrl_volume_flush(void)
-{
-    if (!s_dac_vol_pending) {
-        return;
-    }
-    s_dac_vol_pending = false;
-    if (usb_uac_is_active()) {
-        config_store_set_dac_volume(CONFIG_STORE_DAC_MODE_UAC, s_dac_vol);
-    }
-    /* 未进入任何模式：只改 DAC 当前档位，不落盘
-       （进入模式时会被该模式记忆的音量覆盖，见 FUTURE_PLAN 第 59 点） */
 }
 
 /* ------------------------------------------------------------------ */
@@ -181,10 +186,8 @@ static void iw_ctrl_volume_flush(void)
 /* ------------------------------------------------------------------ */
 
 /* 重启前的收尾：停掉正在工作的 DAC 模式 → 关 DAC。
-   ⚠ 顺序不能反（用户 2026-11 明确要求"重启到另一个运行域前先停 CS43131"）：
-     · USB 声卡：先让播放任务停下来，否则它还在往 I2S 写，会打断下面
-       audio_shutdown 的 pop-free 掉电序列（耳机里会"咔哒"一声）；
-     · 最后才关 DAC（软斜坡静音 → 关耳放 → 关 ASP → 关晶振 → 停 I2S）。 */
+   ⚠ 顺序不能反：USB声卡先停播放任务，否则它还在写 I2S，会打断 audio_shutdown
+   的 pop-free 掉电序列；最后 audio_shutdown 关耳放/ASP/晶振/I2S。 */
 static void iw_shutdown_before_switch(void)
 {
     if (usb_uac_is_active()) {
@@ -195,37 +198,138 @@ static void iw_shutdown_before_switch(void)
     }
 }
 
-/* 确认后的动作：铺加载层并刷一帧（复位期间 AMOLED 不清屏，这帧会一直留到
-   交互域画出第一帧）→ 停 DAC → 重启。 */
+/* 主题化全屏过渡页：和设置进入飞地的「系统切换」页同一套版式。 */
+static void iw_show_transition_cover(const char *title, const char *subtitle,
+                                     const char *step)
+{
+    lv_obj_t *cover = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(cover);
+    lv_obj_set_pos(cover, 0, 0);
+    lv_obj_set_size(cover, IW_W, IW_H);
+    lv_obj_set_style_bg_color(cover, iw_col(0), 0);
+    lv_obj_set_style_bg_opa(cover, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(cover, 0, 0);
+    lv_obj_add_flag(cover, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(cover, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_move_foreground(cover);
+
+    iw_label(cover, 24, 26, 412, "和声 / 系统切换", harmonia_font_cjk(),
+             2, LV_TEXT_ALIGN_LEFT);
+    iw_rect(cover, 0, 54, IW_W, 2, 2);
+    iw_label(cover, 24, 94, 412, step, harmonia_font_num(), 3, LV_TEXT_ALIGN_LEFT);
+    iw_label(cover, 24, 176, 412, title, harmonia_font_cjk(), 2, LV_TEXT_ALIGN_LEFT);
+    iw_label(cover, 24, 210, 412, subtitle, harmonia_font_cjk(), 5, LV_TEXT_ALIGN_LEFT);
+    iw_rect(cover, 24, 292, 64, 8, 3);
+    iw_rect(cover, 92, 292, 340, 8, 1);
+    iw_label(cover, 24, 322, 412, "播放现场已保存 / 正在重启…",
+             harmonia_font_cjk(), 5, LV_TEXT_ALIGN_LEFT);
+}
+
+/* 确认后的动作：先铺一帧不透明主题引导页（复位期间 AMOLED 不清屏）→
+   停 DAC → 重启。app_main 消费 RTC 请求位后会回到正常播放器分支。 */
 static void iw_restart_ok_cb(void *arg)
 {
     (void)arg;
-    ui_busy_show("正在恢复日常模式");
+    iw_show_transition_cover("正在回到交互域", "正在关闭飞地并重启播放器", "04");
     lv_refr_now(NULL);
 
     iw_shutdown_before_switch();
 
     ESP_LOGI(TAG, "返回交互域：重启（请求位已清 → 交互域分支）");
-    vTaskDelay(pdMS_TO_TICKS(150));   /* 让日志先出去 */
+    vTaskDelay(pdMS_TO_TICKS(150));
     esp_restart();
+}
+
+static void iw_confirm_close(void)
+{
+    if (s_confirm != NULL) {
+        lv_obj_del(s_confirm);
+        s_confirm = NULL;
+    }
+}
+
+static void iw_confirm_bg_cb(lv_event_t *e)
+{
+    if (lv_event_get_target(e) == s_confirm) {
+        iw_confirm_close();
+    }
+}
+
+static void iw_confirm_cancel_cb(lv_event_t *e)
+{
+    (void)e;
+    iw_confirm_close();
+}
+
+static void iw_confirm_ok_cb(lv_event_t *e)
+{
+    (void)e;
+    iw_confirm_close();
+    iw_restart_ok_cb(NULL);
+}
+
+static lv_obj_t *iw_confirm_button(lv_obj_t *box, int x, int y, int w, int h,
+                                   const char *text, bool primary,
+                                   lv_event_cb_t cb)
+{
+    lv_obj_t *btn = lv_obj_create(box);
+    lv_obj_remove_style_all(btn);
+    lv_obj_set_pos(btn, x, y);
+    lv_obj_set_size(btn, w, h);
+    lv_obj_set_style_bg_color(btn, iw_col(primary ? 3u : 0u), 0);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(btn, iw_col(2), 0);
+    lv_obj_set_style_border_width(btn, primary ? 0 : 1, 0);
+    lv_obj_set_style_radius(btn, 0, 0);
+    lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *lbl = iw_label(btn, 0, (h - 24) / 2, w, text,
+                             harmonia_font_cjk(), 2, LV_TEXT_ALIGN_CENTER);
+    (void)lbl;
+    return btn;
 }
 
 void inner_world_ui_request_restart(void)
 {
-    ui_confirm_cfg_t cfg = {
-        .title = "返回交互域",
-        .body = "正在销毁飞地\n设备即将返回",
-        .ok_text = "重启",
-        .ok_cb = iw_restart_ok_cb,
-    };
-    ui_confirm_show(&cfg);
+    if (s_confirm != NULL) {
+        return;
+    }
+    s_confirm = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(s_confirm);
+    lv_obj_set_pos(s_confirm, 0, 0);
+    lv_obj_set_size(s_confirm, IW_W, IW_H);
+    lv_obj_set_style_bg_color(s_confirm, lv_color_hex(0x000000u), 0);
+    lv_obj_set_style_bg_opa(s_confirm, LV_OPA_60, 0);
+    lv_obj_add_flag(s_confirm, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(s_confirm, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(s_confirm, iw_confirm_bg_cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *box = lv_obj_create(s_confirm);
+    lv_obj_remove_style_all(box);
+    lv_obj_set_pos(box, 50, 125);
+    lv_obj_set_size(box, 360, 210);
+    lv_obj_set_style_bg_color(box, iw_col(0), 0);
+    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(box, iw_col(2), 0);
+    lv_obj_set_style_border_width(box, 2, 0);
+    lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+
+    iw_label(box, 18, 12, 324, "回到交互域？", harmonia_font_cjk(), 2, LV_TEXT_ALIGN_LEFT);
+    iw_rect(box, 0, 40, 360, 1, 2);
+    iw_label(box, 18, 53, 324,
+             "正在销毁飞地\n设备即将返回交互域", harmonia_font_cjk(), 2, LV_TEXT_ALIGN_LEFT);
+
+    iw_confirm_button(box, 18, 156, 154, 38, "取消", false, iw_confirm_cancel_cb);
+    iw_confirm_button(box, 188, 156, 154, 38, "返回交互域", true, iw_confirm_ok_cb);
 }
 
 /* ------------------------------------------------------------------ */
-/* 第 1 页：九宫格                                                      */
+/* 第 1 页：Harmonia 飞地工作模式                                       */
 /* ------------------------------------------------------------------ */
 
-/* 进入 DAC 模式后禁用其它格子：置灰（点击仍能收到 → 弹 Toast） */
+/* 进入独占模式后禁用其它功能行：降低整行不透明度（点击仍能收到 → 弹 Toast）。 */
 static void iw_apply_mode_to_grid(void)
 {
     for (int i = 0; i < IW_CELL_COUNT; i++) {
@@ -233,8 +337,68 @@ static void iw_apply_mode_to_grid(void)
             continue;
         }
         const bool dim = (s_mode != IW_MODE_NONE) && !s_cells[i].allow_in_mode;
-        ui_grid_cell_set_dimmed(s_cells[i].obj, dim);
+        lv_obj_set_style_opa(s_cells[i].obj, dim ? LV_OPA_30 : LV_OPA_COVER, 0);
     }
+}
+
+/* 顶部右侧「回到交互域」按钮（文字按钮，暖纸底墨色描边）。 */
+static void iw_return_button_cb(lv_event_t *e)
+{
+    (void)e;
+    inner_world_ui_request_restart();
+}
+
+static void iw_return_button_create(lv_obj_t *parent)
+{
+    const int x = 288;
+    const int y = 12;
+    const int w = 154;
+    const int h = 44;
+    lv_obj_t *btn = lv_obj_create(parent);
+    lv_obj_remove_style_all(btn);
+    lv_obj_set_pos(btn, x, y);
+    lv_obj_set_size(btn, w, h);
+    lv_obj_set_style_bg_color(btn, iw_col(0), 0);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(btn, iw_col(1), LV_STATE_PRESSED);
+    lv_obj_set_style_border_color(btn, iw_col(2), 0);
+    lv_obj_set_style_border_width(btn, 2, 0);
+    lv_obj_set_style_border_opa(btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(btn, 0, 0);
+    lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(btn, iw_return_button_cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *lbl = iw_label(btn, 0, 9, w, IW_RETURN_TEXT,
+                             harmonia_font_cjk(), 2, LV_TEXT_ALIGN_CENTER);
+    lv_obj_set_style_transform_zoom(lbl, 320, 0);
+    lv_obj_set_style_transform_pivot_x(lbl, w / 2, 0);
+    lv_obj_set_style_transform_pivot_y(lbl, 10, 0);
+
+    s_cells[IW_CELL_RESTART].obj = btn;
+    s_cells[IW_CELL_RESTART].name = IW_RETURN_TEXT;
+    s_cells[IW_CELL_RESTART].allow_in_mode = true;
+}
+
+/* 一行工作模式：橙色符号 + 24px 墨字标题 + 16px 弱说明 + 右箭头。 */
+static void iw_home_row_add(iw_cell_id_t id, int y, const char *icon,
+                            const char *title, const char *desc)
+{
+    lv_obj_t *row = iw_hit(s_grid_page, 0, y, IW_W, 84);
+    lv_obj_add_event_cb(row, iw_cell_click_cb, LV_EVENT_CLICKED,
+                        (void *)(intptr_t)id);
+
+    iw_label(row, 20, 25, 34, icon, &lv_font_montserrat_24, 3, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *name = iw_label(row, 62, 12, 330, title,
+                              harmonia_font_cjk(), 2, LV_TEXT_ALIGN_LEFT);
+    iw_scale_item_label(name, false);
+    iw_label(row, 62, 46, 344, desc, harmonia_font_cjk(), 5, LV_TEXT_ALIGN_LEFT);
+    iw_label(row, 408, 25, 30, ">", &lv_font_montserrat_24, 2, LV_TEXT_ALIGN_RIGHT);
+
+    s_cells[id].obj = row;
+    s_cells[id].name = title;
+    s_cells[id].allow_in_mode = false;
+    iw_rect(s_grid_page, 20, y + 83, IW_W - 40, 1, 1);
 }
 
 /* ------------------------------------------------------------------ */
@@ -264,14 +428,10 @@ static void iw_uac_start_task(void *arg)
         s_uac_starting = false;
     }
 
-    /* ⚠ 本任务由 xTaskCreatePinnedToCore() **动态**创建（栈在内部 RAM），
-       必须用普通 vTaskDelete(NULL)。
-       曾误用 task_psram_delete_self()（内部是 vTaskDeleteWithCaps）：它按
-       "静态创建"回收栈/TCB，而动态任务没有静态缓冲可拿，于是命中
-       IDF `esp_additions/idf_additions.c` 的
-         assert failed: prvTaskDeleteWithCaps (xResult == pdTRUE)
-       —— 表现就是"点进 USB声卡 → 几声沙沙声（DAC 被复位）→ 立刻重启"。
-       只有 task_psram_create_stack() 创建的任务才能用 task_psram_delete_*。 */
+    /* ⚠ 本任务由 xTaskCreatePinnedToCore() 动态创建（栈在内部 RAM），
+       必须用普通 vTaskDelete(NULL)。只有 task_psram_create_stack() 创建的
+       任务才能用 task_psram_delete_self()；混用会触发 prvTaskDeleteWithCaps
+       断言（表现为点进 USB声卡后立刻重启）。 */
     vTaskDelete(NULL);
 }
 
@@ -305,14 +465,57 @@ static void iw_start_uac(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* USB 传歌（MSC）：独立的惰性全屏层                                     */
+/* USB存储（MSC）：独立的惰性全屏层                                     */
 /* ------------------------------------------------------------------ */
 
-/* 全屏层的「返回交互域」按钮回调：包一层，与九宫格第 9 格走同一个确认流程 */
+/* 全屏层的「回到交互域」按钮与功能页同走一个确认流程 */
 static void iw_usb_restart_cb(lv_event_t *e)
 {
     (void)e;
     inner_world_ui_request_restart();
+}
+
+static void iw_usb_return_button_create(lv_obj_t *parent)
+{
+    const int x = 288;
+    const int y = 12;
+    const int w = 154;
+    const int h = 44;
+    lv_obj_t *btn = lv_obj_create(parent);
+    lv_obj_remove_style_all(btn);
+    lv_obj_set_pos(btn, x, y);
+    lv_obj_set_size(btn, w, h);
+    lv_obj_set_style_bg_color(btn, iw_col(0), 0);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(btn, iw_col(1), LV_STATE_PRESSED);
+    lv_obj_set_style_border_color(btn, iw_col(2), 0);
+    lv_obj_set_style_border_width(btn, 2, 0);
+    lv_obj_set_style_border_opa(btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(btn, 0, 0);
+    lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(btn, iw_usb_restart_cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *lbl = iw_label(btn, 0, 9, w, IW_RETURN_TEXT,
+                             harmonia_font_cjk(), 2, LV_TEXT_ALIGN_CENTER);
+    lv_obj_set_style_transform_zoom(lbl, 320, 0);
+    lv_obj_set_style_transform_pivot_x(lbl, w / 2, 0);
+    lv_obj_set_style_transform_pivot_y(lbl, 10, 0);
+}
+
+static void iw_usb_info_row(int y, int h, const char *name, const char *value,
+                            lv_obj_t **value_out)
+{
+    lv_obj_t *left = iw_label(s_usb_root, 20, y + (h - 30) / 2, 190,
+                              name, harmonia_font_cjk(), 2, LV_TEXT_ALIGN_LEFT);
+    iw_scale_item_label(left, false);
+    lv_obj_t *right = iw_label(s_usb_root, 186, y + (h - 30) / 2, 250,
+                               value, harmonia_font_cjk(), 2, LV_TEXT_ALIGN_RIGHT);
+    iw_scale_item_label(right, true);
+    iw_rect(s_usb_root, 20, y + h - 1, IW_W - 40, 1, 1);
+    if (value_out != NULL) {
+        *value_out = right;
+    }
 }
 
 static void usb_ui_create(void)
@@ -322,93 +525,44 @@ static void usb_ui_create(void)
     }
 
     s_usb_root = lv_obj_create(lv_screen_active());
+    lv_obj_remove_style_all(s_usb_root);
     lv_obj_set_size(s_usb_root, IW_W, IW_H);
     lv_obj_set_pos(s_usb_root, 0, 0);
-    lv_obj_set_style_bg_color(s_usb_root, IW_BG, 0);
+    lv_obj_set_style_bg_color(s_usb_root, iw_col(0), 0);
     lv_obj_set_style_bg_opa(s_usb_root, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(s_usb_root, 0, 0);
     lv_obj_set_style_radius(s_usb_root, 0, 0);
-    lv_obj_set_style_pad_all(s_usb_root, 0, 0);
     lv_obj_clear_flag(s_usb_root, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scrollbar_mode(s_usb_root, LV_SCROLLBAR_MODE_OFF);
     lv_obj_add_flag(s_usb_root, LV_OBJ_FLAG_HIDDEN);
 
-    lv_obj_t *title = lv_label_create(s_usb_root);
-    lv_label_set_text(title, "USB传歌");
-    lv_obj_set_style_text_font(title, UI_SYSTEM_FONT, 0);
-    lv_obj_set_style_text_color(title, IW_TEXT, 0);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 24);
+    lv_obj_t *title = iw_label(s_usb_root, 20, 7, 260, "USB存储",
+                               harmonia_font_cjk(), 2, LV_TEXT_ALIGN_LEFT);
+    lv_obj_set_style_transform_zoom(title, 416, 0);
+    lv_obj_set_style_transform_pivot_x(title, 0, 0);
+    lv_obj_set_style_transform_pivot_y(title, 0, 0);
+    iw_label(s_usb_root, 21, 45, 260, "USB MASS STORAGE",
+             &lv_font_montserrat_14, 4, LV_TEXT_ALIGN_LEFT);
+    iw_usb_return_button_create(s_usb_root);
+    iw_rect(s_usb_root, 0, 78, IW_W, 2, 2);
 
-    lv_obj_t *sub = lv_label_create(s_usb_root);
-    lv_label_set_text(sub, "SD 卡已作为 U 盘连接到电脑");
-    lv_obj_set_style_text_font(sub, UI_SYSTEM_FONT, 0);
-    lv_obj_set_style_text_color(sub, IW_DIM, 0);
-    lv_obj_align(sub, LV_ALIGN_TOP_MID, 0, 60);
+    iw_label(s_usb_root, 20, 98, 420, "连接状态",
+             harmonia_font_cjk(), 4, LV_TEXT_ALIGN_LEFT);
+    s_usb_state = iw_label(s_usb_root, 20, 122, 420, "正在启动 USB…",
+                           harmonia_font_cjk(), 3, LV_TEXT_ALIGN_LEFT);
+    iw_scale_item_label(s_usb_state, false);
+    iw_rect(s_usb_root, 20, 167, 48, 4, 3);
+    iw_rect(s_usb_root, 20, 181, IW_W - 40, 1, 1);
 
-    /* 中间信息卡：状态 + 容量 + 两条操作提示 */
-    lv_obj_t *card = lv_obj_create(s_usb_root);
-    lv_obj_set_size(card, IW_USB_CARD_W, IW_USB_CARD_H);
-    lv_obj_align(card, LV_ALIGN_TOP_MID, 0, 100);
-    lv_obj_set_style_bg_color(card, IW_CARD, 0);
-    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(card, 16, 0);
-    lv_obj_set_style_border_width(card, 0, 0);
-    lv_obj_set_style_pad_all(card, 0, 0);
-    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_scrollbar_mode(card, LV_SCROLLBAR_MODE_OFF);
+    iw_usb_info_row(186, 54, "共享介质", "SD 卡", NULL);
+    iw_usb_info_row(240, 54, "可用容量", "", &s_usb_detail);
 
-    s_usb_state = lv_label_create(card);
-    lv_label_set_text(s_usb_state, "正在启动 USB…");
-    lv_obj_set_style_text_font(s_usb_state, UI_SYSTEM_FONT, 0);
-    lv_obj_set_style_text_color(s_usb_state, IW_ACCENT, 0);
-    lv_obj_align(s_usb_state, LV_ALIGN_TOP_MID, 0, 16);
+    iw_label(s_usb_root, 20, 316, 420,
+             "将存储卡连接到电脑后，可直接复制歌曲文件。\n"
+             "传完请在电脑上安全弹出，再回到交互域。\n"
+             "若电脑未识别，可把 USB 插头翻面重试。",
+             harmonia_font_cjk(), 5, LV_TEXT_ALIGN_LEFT);
 
-    s_usb_detail = lv_label_create(card);
-    lv_label_set_text(s_usb_detail, "");
-    lv_obj_set_style_text_font(s_usb_detail, UI_SYSTEM_FONT, 0);
-    lv_obj_set_style_text_color(s_usb_detail, IW_DIM, 0);
-    lv_obj_set_style_text_align(s_usb_detail, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_long_mode(s_usb_detail, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(s_usb_detail, 352);
-    lv_obj_align(s_usb_detail, LV_ALIGN_TOP_MID, 0, 54);
-
-    /* 两条操作提示：各占**一整行、不换行**（label 不设宽度 → 按文本自适应，
-       用 TOP_MID 居中）。原先把长句设成 352px 换行，折行后第二行会压到卡片
-       底部、被「返回交互域」按钮盖住（2026-11 用户截图反馈）。 */
-    lv_obj_t *hint1 = lv_label_create(card);
-    lv_label_set_text(hint1, "若电脑未识别请把插头翻面");
-    lv_obj_set_style_text_font(hint1, UI_SYSTEM_FONT, 0);
-    lv_obj_set_style_text_color(hint1, IW_DIM, 0);
-    lv_obj_align(hint1, LV_ALIGN_TOP_MID, 0, 100);
-
-    lv_obj_t *hint2 = lv_label_create(card);
-    lv_label_set_text(hint2, "传完请安全弹出再点下方按钮");
-    lv_obj_set_style_text_font(hint2, UI_SYSTEM_FONT, 0);
-    lv_obj_set_style_text_color(hint2, IW_DIM, 0);
-    lv_obj_align(hint2, LV_ALIGN_TOP_MID, 0, 140);
-
-    lv_obj_t *btn = lv_obj_create(s_usb_root);
-    lv_obj_set_size(btn, 260, 56);
-    lv_obj_align(btn, LV_ALIGN_BOTTOM_MID, 0, -28);
-    lv_obj_set_style_bg_color(btn, IW_ACCENT, 0);
-    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(btn, lv_palette_darken(LV_PALETTE_YELLOW, 1),
-                              LV_STATE_PRESSED);
-    lv_obj_set_style_radius(btn, 14, 0);
-    lv_obj_set_style_border_width(btn, 0, 0);
-    lv_obj_clear_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_scrollbar_mode(btn, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
-    /* 确认框与重启动作走统一入口（与第 9 格完全一致） */
-    lv_obj_add_event_cb(btn, iw_usb_restart_cb, LV_EVENT_CLICKED, NULL);
-
-    lv_obj_t *btn_lbl = lv_label_create(btn);
-    lv_label_set_text(btn_lbl, "返回交互域");
-    lv_obj_set_style_text_font(btn_lbl, UI_SYSTEM_FONT, 0);
-    lv_obj_set_style_text_color(btn_lbl, lv_color_black(), 0);
-    lv_obj_center(btn_lbl);
-
-    ESP_LOGI(TAG, "USB 传歌界面已创建");
+    ESP_LOGI(TAG, "USB 存储界面已创建（Harmonia 主题）");
 }
 
 /* USB 模式状态轮询：电脑挂载/卸载时更新主状态文字 */
@@ -420,10 +574,10 @@ static void iw_usb_poll_cb(lv_timer_t *timer)
     }
     if (usb_msc_host_mounted()) {
         lv_label_set_text(s_usb_state, "电脑已连接，可以开始传歌");
-        lv_obj_set_style_text_color(s_usb_state, IW_OK, 0);
+        lv_obj_set_style_text_color(s_usb_state, iw_col(2), 0);
     } else {
         lv_label_set_text(s_usb_state, "等待电脑识别…");
-        lv_obj_set_style_text_color(s_usb_state, IW_ACCENT, 0);
+        lv_obj_set_style_text_color(s_usb_state, iw_col(3), 0);
     }
 }
 
@@ -443,30 +597,27 @@ static void iw_usb_start_done(usb_msc_result_t result)
         return;
     }
 
-    /* 成功：USB 模式不退出，且**禁止自动息屏**（息屏后会再触发"超时关机"，
-       而 USB 传歌通常没有触摸操作）。传歌期间允许屏幕一直亮着。 */
+    /* 成功：禁止自动息屏（传歌通常没有触摸操作；息屏会导致超时关机）。 */
     power_service_set_hold_awake(true);
 
-    /* 成功：显示容量，切换到"等待电脑"状态，并开始轮询挂载状态 */
     char cap[24];
     format_capacity(usb_msc_capacity_bytes(), cap, sizeof(cap));
     if (s_usb_detail != NULL) {
-        lv_label_set_text_fmt(s_usb_detail, "容量 %s", cap);
+        lv_label_set_text(s_usb_detail, cap);
     }
     lv_label_set_text(s_usb_state, "等待电脑识别…");
-    lv_obj_set_style_text_color(s_usb_state, IW_ACCENT, 0);
+    lv_obj_set_style_text_color(s_usb_state, iw_col(3), 0);
 
     if (s_usb_poll_timer == NULL) {
         s_usb_poll_timer = lv_timer_create(iw_usb_poll_cb, 500, NULL);
     }
-    ESP_LOGI(TAG, "USB 传歌界面就绪（容量 %s）", cap);
+    ESP_LOGI(TAG, "USB 存储界面就绪（容量 %s）", cap);
 }
 
 /* 启动 USB 栈的任务：SD 初始化 + TinyUSB 安装都不能在 LVGL 回调里同步做 */
 static void iw_usb_start_task(void *arg)
 {
     (void)arg;
-    /* 先让"正在启动 USB…"这一帧画出来，再去做阻塞的初始化 */
     vTaskDelay(pdMS_TO_TICKS(80));
 
     usb_msc_result_t result = usb_msc_start();
@@ -487,7 +638,6 @@ static void iw_start_usb_msc(void)
     lv_obj_clear_flag(s_usb_root, LV_OBJ_FLAG_HIDDEN);
     inner_world_ui_set_mode(IW_MODE_MSC);
 
-    /* 已经在跑（理论上不会走到，USB 模式不退出）：直接显示界面即可 */
     if (usb_msc_is_active()) {
         iw_usb_poll_cb(NULL);
         return;
@@ -499,7 +649,7 @@ static void iw_start_usb_msc(void)
 
     if (s_usb_state != NULL) {
         lv_label_set_text(s_usb_state, "正在启动 USB…");
-        lv_obj_set_style_text_color(s_usb_state, IW_ACCENT, 0);
+        lv_obj_set_style_text_color(s_usb_state, iw_col(3), 0);
     }
     if (s_usb_detail != NULL) {
         lv_label_set_text(s_usb_detail, "");
@@ -511,16 +661,16 @@ static void iw_start_usb_msc(void)
     if (ok != pdPASS) {
         s_usb_starting = false;
         ESP_LOGE(TAG, "创建 USB 启动任务失败");
-        ui_toast_show("内存不足，无法启动 USB 传歌");
+        ui_toast_show("内存不足，无法启动 USB 存储");
         lv_obj_add_flag(s_usb_root, LV_OBJ_FLAG_HIDDEN);
         inner_world_ui_set_mode(IW_MODE_NONE);
         inner_world_ui_show();
     }
-    ESP_LOGI(TAG, "进入 USB 传歌（启动中）");
+    ESP_LOGI(TAG, "进入 USB 存储（启动中）");
 }
 
 /* ------------------------------------------------------------------ */
-/* 九宫格点击（统一入口）                                                */
+/* 功能行点击（统一入口）                                                */
 /* ------------------------------------------------------------------ */
 
 static void iw_cell_click_cb(lv_event_t *e)
@@ -528,9 +678,6 @@ static void iw_cell_click_cb(lv_event_t *e)
     const iw_cell_id_t id = (iw_cell_id_t)(intptr_t)lv_event_get_user_data(e);
     const iw_cell_t *cell = &s_cells[id];
 
-    /* 已被某个模式占用：只弹提示（返回交互域 除外）。
-       ⚠ Toast 是"内容自适应宽度"（LV_SIZE_CONTENT），文字太长会顶到屏幕边，
-         所以这里只留 13 个字左右（24px×13 ≈ 312px + 内边距/倒计时环 ≈ 380px）。 */
     if (s_mode != IW_MODE_NONE && !cell->allow_in_mode) {
         char buf[64];
         snprintf(buf, sizeof(buf), "已进入%s，切换需重启", iw_mode_name(s_mode));
@@ -554,23 +701,6 @@ static void iw_cell_click_cb(lv_event_t *e)
     }
 }
 
-/* 创建格子并登记（icon 字体：LV_SYMBOL_* 用 Montserrat24，ICON_* 用系统字体） */
-static void iw_cell_add(lv_obj_t *grid, iw_cell_id_t id, const char *icon,
-                        const lv_font_t *icon_font, const char *text,
-                        lv_coord_t letter_space, bool allow_in_mode)
-{
-    lv_obj_t *cell = ui_grid_cell_create(grid);
-    ui_grid_cell_icon(cell, icon, icon_font);
-    ui_grid_cell_text(cell, text, letter_space);
-    lv_obj_add_flag(cell, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(cell, iw_cell_click_cb, LV_EVENT_CLICKED,
-                        (void *)(intptr_t)id);
-
-    s_cells[id].obj = cell;
-    s_cells[id].name = text;
-    s_cells[id].allow_in_mode = allow_in_mode;
-}
-
 /* ------------------------------------------------------------------ */
 /* 第 1 页创建                                                          */
 /* ------------------------------------------------------------------ */
@@ -578,57 +708,44 @@ static void iw_cell_add(lv_obj_t *grid, iw_cell_id_t id, const char *icon,
 static void iw_grid_page_create(void)
 {
     s_grid_page = lv_tabview_add_tab(s_tv, "");
-    ui_page_style(s_grid_page);
+    /* 保留 tabview_add_tab 设定的 100%×100% 页面尺寸，只覆盖背景/边框/内边距。 */
+    lv_obj_set_style_bg_color(s_grid_page, iw_col(0), 0);
+    lv_obj_set_style_bg_opa(s_grid_page, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_grid_page, 0, 0);
+    lv_obj_set_style_radius(s_grid_page, 0, 0);
+    lv_obj_set_style_pad_all(s_grid_page, 0, 0);
+    lv_obj_clear_flag(s_grid_page, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollbar_mode(s_grid_page, LV_SCROLLBAR_MODE_OFF);
 
-    /* 深灰圆角卡片 + 3×3 网格（几何与播放器「播放设置」页完全一致，
-       见 ui/grid_common.h） */
-    lv_obj_t *card = ui_grid_card_create(s_grid_page);
-    lv_obj_t *grid = ui_grid_create(card);
+    lv_obj_t *title = iw_label(s_grid_page, 20, 7, 260, "安全飞地",
+                               harmonia_font_cjk(), 2, LV_TEXT_ALIGN_LEFT);
+    lv_obj_set_style_transform_zoom(title, 416, 0);
+    lv_obj_set_style_transform_pivot_x(title, 0, 0);
+    lv_obj_set_style_transform_pivot_y(title, 0, 0);
+    iw_label(s_grid_page, 21, 45, 260, "ENCLAVE",
+             &lv_font_montserrat_14, 4, LV_TEXT_ALIGN_LEFT);
+    iw_return_button_create(s_grid_page);
+    iw_rect(s_grid_page, 0, 78, IW_W, 2, 2);
 
-    /* 1 号位：USB 声卡（UAC2 48k/24bit 立体声） */
-    iw_cell_add(grid, IW_CELL_UAC, LV_SYMBOL_AUDIO, &lv_font_montserrat_24,
-                "USB声卡", 0, false);
+    iw_label(s_grid_page, 20, 88, 420, "独占工作模式 / EXCLUSIVE MODES",
+             harmonia_font_cjk(), 4, LV_TEXT_ALIGN_LEFT);
 
-    /* 2 号位：USB传歌（把 SD 卡以裸块设备交给 TinyUSB MSC） */
-    iw_cell_add(grid, IW_CELL_USB_MSC, LV_SYMBOL_USB, &lv_font_montserrat_24,
-                "USB传歌", 0, false);
+    /* 两个工作模式：与播放设置的黑色大字行、细分隔线保持同一语言。 */
+    iw_home_row_add(IW_CELL_UAC, 118, LV_SYMBOL_AUDIO, "USB声卡",
+                    "将本机作为电脑的外置 USB 声卡播放音乐");
+    iw_home_row_add(IW_CELL_USB_MSC, 202, LV_SYMBOL_USB, "USB存储",
+                    "把存储卡作为 U 盘连接电脑，传输歌曲文件");
 
-    /* 3~8 号位：空（原 WiFi对时/蓝牙接收/DAC EQ 格已删除） */
-    ui_grid_cell_create(grid);
-    ui_grid_cell_create(grid);
-    ui_grid_cell_create(grid);
-    ui_grid_cell_create(grid);
-    ui_grid_cell_create(grid);
-    ui_grid_cell_create(grid);
-
-    /* 9 号位：返回交互域（运行域请求位已被 app_main 消费 → 重启即回播放器分支）。
-       ⚠ 文字宽 120px > 格子 116px，字距收到 -1px 才放得下。 */
-    iw_cell_add(grid, IW_CELL_RESTART, LV_SYMBOL_POWER, &lv_font_montserrat_24,
-                "返回交互域", -1, true);
-
+    iw_label(s_grid_page, 20, 326, 420,
+             "进入工作模式后，需重启才能切换。\n"
+             "退出飞地将保存播放进度，并返回日常播放器。\n"
+             "低电保护与充电状态由电源管理统一处理。",
+             harmonia_font_cjk(), 5, LV_TEXT_ALIGN_LEFT);
 }
 
 /* ------------------------------------------------------------------ */
 /* 模式 / 页面切换                                                      */
 /* ------------------------------------------------------------------ */
-
-/* 状态栏中间的页面名随 tab 同步 */
-static void iw_sync_page_title(void)
-{
-    if (s_tv == NULL) {
-        return;
-    }
-    ui_status_bar_set_title((lv_tabview_get_tab_act(s_tv) == 1) ? IW_TITLE_PLAY
-                                                               : IW_TITLE_GRID);
-}
-
-/* 手势翻页触发（VALUE_CHANGED）；程序化 set_act 不会发这个事件，
-   所以 set_act 之后要显式调 iw_sync_page_title()。 */
-static void iw_tabs_changed_cb(lv_event_t *e)
-{
-    (void)e;
-    iw_sync_page_title();
-}
 
 void inner_world_ui_set_mode(iw_mode_t mode)
 {
@@ -642,32 +759,21 @@ void inner_world_ui_set_mode(iw_mode_t mode)
         return;
     }
     if (entering_dac) {
-        /* 进入 DAC 模式：切到播放页（带滑动动画，与用户手势翻页观感一致） */
         lv_tabview_set_act(s_tv, 1, LV_ANIM_ON);
-        iw_sync_page_title();
     } else if (mode == IW_MODE_NONE) {
-        lv_tabview_set_act(s_tv, 0, LV_ANIM_ON);
-        iw_sync_page_title();
+        lv_tabview_set_act(s_tv, 0, LV_ANIM_OFF);
     }
     ESP_LOGI(TAG, "mode -> %s", iw_mode_name(mode)[0] != '\0'
                                      ? iw_mode_name(mode) : "none");
 }
 
-
-/* 500ms 模式轮询：刷新播放页 + 把延迟的音量落盘。
-   ⚠ usb_uac_poll 会写 NVS（关缓存 5~20ms）：必须在这个
-   LVGL 任务（内部 RAM 栈）里调用，不能放 PSRAM 栈任务。 */
+/* 500ms 模式轮询：刷新 USB声卡连接状态。usb_uac_poll 会写 NVS（关缓存），
+   必须留在 LVGL 任务里调用。 */
 static void iw_mode_tick_cb(lv_timer_t *timer)
 {
     (void)timer;
     usb_uac_poll();
     inner_world_play_refresh();
-
-    /* 控制中心拖动音量的"延迟落盘"兜底：正常由松手事件立即 flush，
-       若没收到松手（手势被中断等），这里静默 500ms 后补写一次。 */
-    if (s_dac_vol_pending) {
-        iw_ctrl_volume_flush();
-    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -680,9 +786,9 @@ void inner_world_ui_create(void)
         return;
     }
 
-    /* 全屏根容器（透明）：tabview 与状态栏都挂在它下面，
-       这样"整体前置"只需 move_foreground(s_root)，不会打乱两者的叠放顺序。
-       不透明黑底由 tabview 的内容容器提供（见 main_ui.c 的同款说明）。 */
+    /* 主题表在 harmonia_settings 模块里；飞地启动路径不创建设置页，先同步一次。 */
+    harmonia_theme_reload();
+
     s_root = lv_obj_create(lv_screen_active());
     lv_obj_set_size(s_root, IW_W, IW_H);
     lv_obj_set_pos(s_root, 0, 0);
@@ -693,7 +799,6 @@ void inner_world_ui_create(void)
     lv_obj_clear_flag(s_root, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scrollbar_mode(s_root, LV_SCROLLBAR_MODE_OFF);
 
-    /* 两页 tabview（隐藏顶部按钮条 → 纯横向滑动，类 ViewPager） */
     s_tv = lv_tabview_create(s_root);
     lv_tabview_set_tab_bar_position(s_tv, LV_DIR_TOP);
     lv_tabview_set_tab_bar_size(s_tv, 0);
@@ -703,46 +808,26 @@ void inner_world_ui_create(void)
     lv_obj_set_style_border_width(s_tv, 0, 0);
     lv_obj_add_flag(lv_tabview_get_tab_btns(s_tv), LV_OBJ_FLAG_HIDDEN);
 
-    /* 内容容器铺不透明黑底（页面本身透明，避免同一像素被填多遍） */
     lv_obj_t *cont = lv_tabview_get_content(s_tv);
-    lv_obj_set_style_bg_color(cont, lv_color_black(), 0);
+    lv_obj_set_style_bg_color(cont, iw_col(0), 0);
     lv_obj_set_style_bg_opa(cont, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(cont, 0, 0);
     lv_obj_set_style_pad_all(cont, 0, 0);
 
-    iw_grid_page_create();                    /* 第 1 页：九宫格 */
-    inner_world_play_page_create(s_tv);       /* 第 2 页：播放界面 */
+    iw_grid_page_create();                    /* 第 1 页：工作模式 */
+    inner_world_play_page_create(s_tv);       /* 第 2 页：USB声卡状态 */
 
-    /* 顶部状态栏：与播放器同款（时间 / 页面名 / 电量），创建在 tabview 之后
-       → 绘制在页面之上。挂屏幕层同级对象不行（会被 s_root 盖住），
-       所以作为 s_root 的子对象创建。 */
-    lv_obj_t *status_bar = ui_status_bar_create(s_root, IW_TITLE_GRID);
+    s_mode = IW_MODE_NONE;
+    iw_apply_mode_to_grid();
 
-    /* 下拉控制中心（与播放器同一份实现）：状态栏下拉可展开，
-       亮度/音量竖条可用；蓝牙开关与设置按钮禁用（dac_mode）。
-       音量作用于 DAC 当前档位，由上面的 volume_* 回调落盘。 */
-    const notif_cfg_t notif_cfg = {
-        .dac_mode = true,
-        .volume_get = iw_ctrl_volume_get,
-        .volume_set = iw_ctrl_volume_set,
-        .volume_flush = iw_ctrl_volume_flush,
-    };
-    notification_panel_create(status_bar, &notif_cfg);
-
-    lv_obj_add_event_cb(s_tv, iw_tabs_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
-    iw_sync_page_title();
-
-    /* 模式轮询：播放页状态 + 延迟音量落盘 + EQ 名（500ms） */
     if (s_mode_timer == NULL) {
         s_mode_timer = lv_timer_create(iw_mode_tick_cb, 500, NULL);
     }
 
-    ESP_LOGI(TAG, "安全飞地界面已创建（两页：九宫格 / 播放页 + 状态栏）");
+    ESP_LOGI(TAG, "安全飞地界面已创建（Harmonia 主题：工作模式 / USB声卡）");
 
 #if QCONF_INNER_USB_AUTOSTART
-    /* 【调试】无人值守验证 USB 传歌：起来后直接进 USB 模式（等价于
-       用户点「USB传歌」）。⚠ 仅调试用：进入后不能退回功能页，只能重启。 */
-    ESP_LOGW(TAG, "INNER_USB_AUTOSTART: 自动进入 USB 传歌");
+    ESP_LOGW(TAG, "INNER_USB_AUTOSTART: 自动进入 USB 存储");
     iw_start_usb_msc();
 #endif
 }
@@ -752,10 +837,8 @@ void inner_world_ui_show(void)
     if (s_root == NULL) {
         return;
     }
-    /* 回到第 1 页（功能页）：传歌失败时用户应该看到功能列表 */
     if (s_tv != NULL) {
         lv_tabview_set_act(s_tv, 0, LV_ANIM_OFF);
-        iw_sync_page_title();
     }
     lv_obj_move_foreground(s_root);
     lv_obj_clear_flag(s_root, LV_OBJ_FLAG_HIDDEN);
