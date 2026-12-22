@@ -892,3 +892,59 @@
   （16,777,216 B）SHA256
   `f2f32ef40a2ee84d3efa755ba081d1c8232c232d004d6b90bb39e4c4160ea205`，
   打包器 9 项校验全部 `[OK]`，`.sha256` 同步更新。
+
+### 5.19 过采样滤波五档重构：统一语义、CS43131 切换与迁移（2026-12-23，最终仅 release）
+
+- **统一 API**：`audio.h` 不再暴露原始寄存器值，新增
+  `audio_dac_filter_t`：`AUDIO_FILTER_FAST_MIN`（陡峭 / 最小相位，默认）、
+  `AUDIO_FILTER_FAST_LIN`（陡峭 / 线性相位）、`AUDIO_FILTER_SLOW_MIN`
+  （缓慢 / 最小相位）、`AUDIO_FILTER_SLOW_LIN`（缓慢 / 线性相位）、
+  `AUDIO_FILTER_NOS`（无过采样 NOS）。`audio_set_dac_filter()` 是唯一设置
+  入口（成功才持久化，I2C 失败不写 NVS，未上电时由驱动暂存）、
+  `audio_get_dac_filter()` 返回当前生效档位、`audio_get_dac_filter_name()`
+  返回统一界面名称。`cs43131.h` 的旧 raw 枚举/接口同步改为该枚举，并补
+  `cs43131_get_pcm_filter()`。
+- **寄存器含义**：0x090000 Bit7 `SLOW/FAST`、Bit6 `线性相位/最小相位`、Bit5 NOS；
+  五档分别对应 `00/01/10/11/100`。驱动按此生成 bit 位并保留寄存器
+  Bit[0] DEEMP、Bit1 HIGH_PASS 等低 5 位原值；初始化时仍显式使能高通
+  （raw 0x02/0x42/0x82/0xC2/0x22）。不再用旧 `CS43131_FILTER_*` 名称混淆
+  「最小相位 = 低延迟」「线性相位 = phase-comp」。
+- **切换时序**：运行时先在 0x090003 保留原静音位并置 PCM 软斜坡、双声道静音，
+  等待 150ms；随后**读-改-写** 0x090000，仅替换 Bit[7:5] 后再写回；只有
+  I2C 成功才更新驱动缓存，最后恢复原静音位并恢复软斜坡。继续使用
+  `s_filter_switching` 防重入，避免旧设置页/切换操作并发写寄存器爆音。
+  `audio_init()` 在 `cs43131_init()` 前调用 `audio_restore_dac_filter()` 暂存
+  配置，上电初始化时写入上次选择；`audio_shutdown()/recover()` 复走同一
+  init 路径，因此掉电/飞地返回后也保持原档。
+- **NVS 与迁移**：仍由 `config_store.c` 独占 NVS 写入；新键
+  `config/dacfilter2` 保存**逻辑档位 0~4**（`CONFIG_STORE_DAC_FILTER_COUNT=5`
+  默认0）。旧键 `config/dacfilter` 只读兼容：新键有效时完全优先；没有有效
+  新键才读取旧 raw，并将 `0x02→0、0x42→1、0x82→2、0xC2→3、0x22→4`
+  迁移写入新键，避免旧 raw 0x02 被误当成逻辑2。其他 raw 值安全回默认0；
+  不修改旧键内容。设置器只接受 `AUDIO_FILTER_MAX` 内逻辑值。
+- **界面**：`harmonia_settings.c` 的音频输出页值、选择弹窗（5项）、所有旧
+  `main_ui.c` 与旧 `settings/settings_page_audio.c` 引用统一改走
+  `audio_dac_filter_t`；选项顺序即上表，选中项橙字。说明区改为直通/1.73V
+  安全提示 + 五档真实特性（陡峭最小：20kHz内衰减最少、抑制最强；陡峭线性：
+  群延迟一致但有预振铃；缓慢最小：高频略降、阻带抑制较浅；缓慢线性：
+  群延迟一致、同样有预振铃；NOS：关闭插值，有高频滚降和镜像）。
+- **验证**：临时 `HARMONIA_FILTER_PROBE`（已从源码/构建中彻底清理）在真机
+  LVGL snapshot + RLE 回传并模拟点击：初始 `cfg=audio=hw=0` 名称
+  「陡峭 / 最小相位」；弹窗五档完整、文字未溢出；选 NOS 时三处状态=4，
+  驱动日志 `pcm filter -> nos (idx=4, mute_bits=3)`，重启后
+  `dac filter restore prepare: 无过采样 (NOS) (4)` 且截图一致；切回最小相位
+  后恢复0。再人为写旧 raw `0xC2` 并擦新键重启：
+  `config_store: migrated dacfilter raw 0xc2 -> filter 3`，
+  `cfg=audio=hw=3` 显示「缓慢 / 线性相位」，随后恢复原档0并落新键；全部
+  `PASS`。截图见 `build/hs_filter_probe_shots/`，日志
+  `build/hs_filter_legacy2.log`。测试结束已还原电平/配置并删除探针。
+- **最终产物**：关闭临时探针和 `CONFIG_LV_USE_SNAPSHOT` 后重新 release：
+  `build/release/Harmonia_Player.bin` 3,972,176 B（0x3C9C50，app分区余
+  0x363B0 / 5%），SHA256
+  `13D3B94FAEB2F540998FCEAE54FD0E19DF22306443E486BE4390345BA53E68C3`。
+  `idf.py -B build/release -p COM3 flash` 成功（Hash of data verified），
+  冷启动 `build/hs_filter_final_boot.log` 正常到 `App started`，第一首暂停，
+  日志 `dac filter restore prepare: 陡峭 / 最小相位 (0)`，无 panic/WDT/assert。
+  完整固件 `dist/Harmonia_Player_release_full.bin`（16,777,216 B）SHA256
+  `F671EDF4E9F62DF8B942656789F40535B93560A17F380A1F50314349AC62854B`，
+  打包器9项校验全部 `[OK]`，`.sha256` 同步更新。

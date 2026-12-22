@@ -124,10 +124,24 @@ static i2c_master_dev_handle_t s_i2c_dev = NULL; /* 挂在该总线上的本设�
 static bool     s_ready         = false; /* 设备是否可用 */
 static uint32_t s_cur_rate      = 48000; /* 当前采样率 */
 
-/* PCM 过采样滤波器（0x090000）：默认 0x02 = 快速滚降 + 最小相位 + 高通，
-   等于芯片复位默认值。开机时 audio_init 按 NVS 里的 dacfilter 预置，
-   cs43131_init 的完整配置会写这个值（保证老用户升级后音色逐位不变）。 */
-static cs43131_filter_t s_filter = CS43131_FILTER_FAST_LL;
+/* PCM 过采样滤波器（0x090000，Bit[7:5]）：使用 audio.h 的统一档位枚举。
+   默认 FAST_MIN = 陡峭滚降 + 最小相位，对应含高通的复位值 0x02。
+   开机时 audio_init 按 NVS 预置，cs43131_init 的完整配置写入该档。 */
+static audio_dac_filter_t s_filter = AUDIO_FILTER_FAST_MIN;
+
+/* 档位 → 0x090000 Bit[7:5]。bit7=SLOW，bit6=线性相位，bit5=NOS；
+   低 5 位由芯片配置（HIGH_PASS/DEEMP/保留位），写入时从寄存器读回保留。 */
+static uint8_t cs43131_filter_bits(audio_dac_filter_t f)
+{
+    switch (f) {
+    case AUDIO_FILTER_FAST_MIN: return 0x00;
+    case AUDIO_FILTER_FAST_LIN: return 0x40;
+    case AUDIO_FILTER_SLOW_MIN: return 0x80;
+    case AUDIO_FILTER_SLOW_LIN: return 0xC0;
+    case AUDIO_FILTER_NOS:      return 0x20;
+    default:                    return 0x00;
+    }
+}
 /* 切换进行中标志：防止重入，也提醒调用方这段时间不要并发改 0x090003 */
 static volatile bool    s_filter_switching = false;
 /* 耳机检测电路最近一次使能的时刻（esp_timer 微秒）：用于屏蔽去抖窗口内的
@@ -404,11 +418,11 @@ static esp_err_t cs43131_apply_full_config(void)
     cs43131_write_reg(REG_POP_FREE, 0x00);
 
     /* PCM 数据路径：
-        - 0x090000 = 当前过采样滤波器档位（默认 0x02：快速滚降 + 最小相位 +
-          高通；bit1 强制 1、bit4:3 强制 0，其它位来自用户选择）
+        - 0x090000 = 当前过采样滤波器档位（Bit[7:5]），低 5 位保留芯片
+          复位默认值（含 bit1 HIGH_PASS 高通）；默认档为 0x02
         - 0x090003 = 0xEC：软斜坡 | 音量 A 同时控制两声道 | 自动静音 | 两声道未静音
         （PCM 音量 0x090001/0x090002 由 audio 层管理，这里不写，见函数头注释） */
-    cs43131_write_reg(REG_PCM_FILTER, (uint8_t)((s_filter & 0xE2) | 0x02));
+    cs43131_write_reg(REG_PCM_FILTER, (uint8_t)(0x02u | cs43131_filter_bits(s_filter)));
     ret = cs43131_write_reg(REG_PCM_MUTE_CTL, 0xEC);    /* 软斜坡 + 音量A控双声道 + 未静音 */
     if (ret != ESP_OK) {
         return ret;
@@ -560,16 +574,9 @@ esp_err_t cs43131_set_mute(bool mute)
     return cs43131_write_reg(REG_PCM_MUTE_CTL, tmp);
 }
 
-esp_err_t cs43131_set_pcm_filter(cs43131_filter_t f)
+esp_err_t cs43131_set_pcm_filter(audio_dac_filter_t f)
 {
-    switch (f) {
-    case CS43131_FILTER_FAST_LL:
-    case CS43131_FILTER_FAST_PC:
-    case CS43131_FILTER_SLOW_LL:
-    case CS43131_FILTER_SLOW_PC:
-    case CS43131_FILTER_NOS:
-        break;
-    default:
+    if ((unsigned)f >= (unsigned)AUDIO_FILTER_MAX) {
         ESP_LOGE(TAG, "invalid pcm filter 0x%02x", (unsigned)f);
         return ESP_ERR_INVALID_ARG;
     }
@@ -604,9 +611,15 @@ esp_err_t cs43131_set_pcm_filter(cs43131_filter_t f)
     ret = cs43131_write_reg(REG_PCM_MUTE_CTL, (uint8_t)(ctl | PCM_MUTE_BOTH));
     if (ret == ESP_OK) {
         vTaskDelay(pdMS_TO_TICKS(CS43131_FILTER_MUTE_WAIT_MS));
-        ret = cs43131_write_reg(REG_PCM_FILTER, (uint8_t)((f & 0xE2) | 0x02));
+        /* 手册 §5.9.1：固定低 5 位，只更新 Bit[7:5] 的滤波器选择。 */
+        uint8_t filter_opt = 0;
+        ret = cs43131_read_reg(REG_PCM_FILTER, &filter_opt);
         if (ret == ESP_OK) {
-            s_filter = f;
+            filter_opt = (uint8_t)((filter_opt & 0x1Fu) | cs43131_filter_bits(f));
+            ret = cs43131_write_reg(REG_PCM_FILTER, filter_opt);
+            if (ret == ESP_OK) {
+                s_filter = f;
+            }
         }
     }
 
@@ -619,10 +632,19 @@ esp_err_t cs43131_set_pcm_filter(cs43131_filter_t f)
     }
     s_filter_switching = false;
     if (ret == ESP_OK) {
-        ESP_LOGI(TAG, "pcm filter -> 0x%02x (mute_bits=%u)",
+        ESP_LOGI(TAG, "pcm filter -> %s (idx=%u, mute_bits=%u)",
+                 f == AUDIO_FILTER_FAST_MIN ? "fast/min" :
+                 f == AUDIO_FILTER_FAST_LIN ? "fast/lin" :
+                 f == AUDIO_FILTER_SLOW_MIN ? "slow/min" :
+                 f == AUDIO_FILTER_SLOW_LIN ? "slow/lin" : "nos",
                  (unsigned)f, (unsigned)mute_bits);
     }
     return ret;
+}
+
+audio_dac_filter_t cs43131_get_pcm_filter(void)
+{
+    return s_filter;
 }
 
 /* ------------------------------------------------------------------ */

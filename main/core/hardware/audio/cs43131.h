@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "core/hardware/audio/audio.h"
 #include "esp_err.h"
 
 #ifdef __cplusplus
@@ -71,17 +72,11 @@ esp_err_t cs43131_set_mute(bool mute);
 /**
  * @brief PCM 内插滤波器档位（0x090000，数据手册 7.5.2）
  *
- * 五种组合：快速/慢速滚降 × 最小相位/线性相位，再加 NOS（关闭内插滤波）。
- * 默认 FAST_LL = 0x02，等于芯片复位默认值（老用户升级后音色不变）。
- * 详见 ideas_and_exps/CS43131_FILTER_OPTIONS.md。
+ * 五种组合：陡峭/缓慢滚降 × 最小相位/线性相位，再加 NOS（关闭内插滤波）。
+ * 统一使用 audio.h 的 audio_dac_filter_t；驱动内部换算为 0x090000 的
+ * Bit[7:5]，并在写入时保留低 5 位（HIGH_PASS 等芯片配置）。
+ * 默认 AUDIO_FILTER_FAST_MIN 对应寄存器复位值 0x02。
  */
-typedef enum {
-    CS43131_FILTER_FAST_LL = 0x02,   /* 快速滚降 + 最小相位（默认/现状） */
-    CS43131_FILTER_FAST_PC = 0x42,   /* 快速滚降 + 线性相位 */
-    CS43131_FILTER_SLOW_LL = 0x82,   /* 慢速滚降 + 最小相位 */
-    CS43131_FILTER_SLOW_PC = 0xC2,   /* 慢速滚降 + 线性相位 */
-    CS43131_FILTER_NOS     = 0x22,   /* 无过采样 NOS（实验性：20kHz 约 -3.2dB） */
-} cs43131_filter_t;
 
 /**
  * @brief 设置 PCM 过采样滤波器（运行时切换，内部含静音保护）
@@ -100,9 +95,10 @@ typedef enum {
  * @return ESP_OK 成功；ESP_ERR_INVALID_ARG 非法档位；
  *         ESP_ERR_NOT_FOUND DAC 未就绪（已记录）；其它为 I2C 错误
  */
-esp_err_t cs43131_set_pcm_filter(cs43131_filter_t f);
+esp_err_t cs43131_set_pcm_filter(audio_dac_filter_t f);
 
 /** @brief 当前记录/生效的 PCM 过采样滤波器档位 */
+audio_dac_filter_t cs43131_get_pcm_filter(void);
 
 /**
  * @brief 输出档（耳机增益 / 线路输出），移植自 QYOS 固件的「输出设置」

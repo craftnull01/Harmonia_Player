@@ -57,7 +57,8 @@ static const char *TAG = "config_store";
 #define KEY_LYRICS           "lyrics"       /* 歌词总开关：0=关，1=开（默认开） */
 #define KEY_BATT_CARE        "battcare"     /* 电池健康保护：1=软件限充，0=标准 4.2V 满电 */
 #define KEY_AUTO_RESCAN      "autorescan"   /* 自动重扫：1=开机遍历曲库判断增删，0=只校验缓存文件 */
-#define KEY_DAC_FILTER       "dacfilter"    /* DAC 过采样滤波器原始值（默认 0x02） */
+#define KEY_DAC_FILTER       "dacfilter"    /* 旧固件的 DAC 滤波器 raw 值（只读迁移源） */
+#define KEY_DAC_FILTER_V2    "dacfilter2"   /* DAC 滤波器逻辑档位 0~4（audio_dac_filter_t） */
 #define KEY_VOLUME_UNLOCK    "volunlock"    /* 解除 DAC 音量限制：0=关（默认），1=开 */
 #define KEY_OUT_PROFILE      "outprof"      /* 输出档：0~2=耳机低/中/高阻，3=线路，4=直通（默认 3） */
 #define KEY_HP_GAIN          "hpgain"       /* 耳机增益档 0~2（低/中/高阻），切线路后仍记住（默认 0） */
@@ -198,9 +199,9 @@ static bool     s_batt_care = (CONFIG_STORE_BATT_CARE_DEFAULT != 0);
 static uint8_t  s_ui_theme = 0;
 static bool     s_shuffle_det = true;
 static bool     s_clock_style = false;
-/* DAC 过采样滤波器（全局键 dacfilter）：默认 0x02 = 快速滚降 + 最小相位 +
-   高通，等于芯片复位默认值（老用户升级后音色不变）。取值见 cs43131.h 的
-   cs43131_filter_t；本模块只存储，实际切换由 UI 调 cs43131_set_pcm_filter。 */
+/* DAC 过采样滤波器（全局逻辑档位，键 dacfilter2）：默认 0 = FAST_MIN
+   （陡峭/最小相位），对应旧 raw 0x02 与芯片复位默认值。取值见 audio.h 的
+   audio_dac_filter_t；本模块只存储，实际切换统一由 audio_set_dac_filter()。 */
 static uint8_t  s_dac_filter = CONFIG_STORE_DAC_FILTER_DEFAULT;
 /* 解除音量限制（全局键 volunlock）：true = DAC 有效档 = 用户档 + 9。
    ⚠ 设备级听力安全策略，**不进配置槽位**（切 SAVE1~SAVE4 不跟着变）。 */
@@ -964,24 +965,30 @@ void config_store_init(void)
     } else {
         s_auto_rescan = (auto_rescan != 0);
     }
-    /* DAC 过采样滤波器：只接受五种合法原始值（见 cs43131.h 的
-       cs43131_filter_t；这里不 include 硬件头，保持 storage 分层）。
-       异常/旧数据回默认 0x02，保证上电写入与改动前逐位一致。 */
+    /* DAC 过采样滤波器：优先读取新逻辑档位 dacfilter2（0~4）；无新键时把旧
+       raw 值迁移到逻辑档位并写回新键。旧值 0x02 不能直接当新枚举（会被误读
+       为 SLOW_MIN），所以必须显式映射。这里不 include 硬件头，保持 storage 分层。 */
     uint8_t dac_filter = 0;
-    if (nvs_get_u8(s_nvs, KEY_DAC_FILTER, &dac_filter) != ESP_OK) {
-        s_dac_filter = CONFIG_STORE_DAC_FILTER_DEFAULT;
+    if (nvs_get_u8(s_nvs, KEY_DAC_FILTER_V2, &dac_filter) == ESP_OK &&
+        dac_filter < CONFIG_STORE_DAC_FILTER_COUNT) {
+        s_dac_filter = dac_filter;
     } else {
-        switch (dac_filter) {
-        case 0x02:   /* 快速滚降 + 最小相位（默认） */
-        case 0x42:   /* 快速滚降 + 线性相位 */
-        case 0x82:   /* 慢速滚降 + 最小相位 */
-        case 0xC2:   /* 慢速滚降 + 线性相位 */
-        case 0x22:   /* NOS 无过采样 */
-            s_dac_filter = dac_filter;
-            break;
-        default:
-            s_dac_filter = CONFIG_STORE_DAC_FILTER_DEFAULT;
-            break;
+        s_dac_filter = CONFIG_STORE_DAC_FILTER_DEFAULT;
+        if (nvs_get_u8(s_nvs, KEY_DAC_FILTER, &dac_filter) == ESP_OK) {
+            bool legacy_valid = true;
+            switch (dac_filter) {
+            case 0x02: s_dac_filter = 0u; break;   /* FAST_MIN */
+            case 0x42: s_dac_filter = 1u; break;   /* FAST_LIN */
+            case 0x82: s_dac_filter = 2u; break;   /* SLOW_MIN */
+            case 0xC2: s_dac_filter = 3u; break;   /* SLOW_LIN */
+            case 0x22: s_dac_filter = 4u; break;   /* NOS */
+            default: legacy_valid = false; break;
+            }
+            if (legacy_valid) {
+                cfg_write_u8(KEY_DAC_FILTER_V2, s_dac_filter);
+                ESP_LOGI(TAG, "migrated dacfilter raw 0x%02x -> filter %u",
+                         (unsigned)dac_filter, (unsigned)s_dac_filter);
+            }
         }
     }
     /* 解除音量限制：0/1 之外的脏数据按"非 0 即开"处理（与其它 bool 键一致） */
@@ -1772,28 +1779,20 @@ void config_store_set_clock_style(bool armed)
     cfg_write_u8(KEY_CLOCK_STYLE, armed ? 1u : 0u);
 }
 
-/* DAC 过采样滤波器（设置菜单「音频输出」→「过采样滤波器」）：只存 NVS，
-   硬件切换由 UI 调 cs43131_set_pcm_filter()（内部静音 150ms）完成；页面
-   状态文字由点击回调就地刷新，故不通知回调。
-   ⚠ 只接受五种合法原始值，防脏数据写出非法滤波组合。 */
+/* DAC 过采样滤波器：只存新逻辑档位（dacfilter2）。硬件切换及调用本接口统一
+   由 audio_set_dac_filter() 完成（内部静音 150ms，成功后落盘）；页面状态文字
+   由点击回调就地刷新，故不通知回调。 */
 void config_store_set_dac_filter(uint8_t filter)
 {
-    switch (filter) {
-    case 0x02:   /* 快速滚降 + 最小相位（默认） */
-    case 0x42:   /* 快速滚降 + 线性相位 */
-    case 0x82:   /* 慢速滚降 + 最小相位 */
-    case 0xC2:   /* 慢速滚降 + 线性相位 */
-    case 0x22:   /* NOS 无过采样 */
-        break;
-    default:
-        ESP_LOGW(TAG, "invalid dac filter 0x%02x ignored", filter);
+    if (filter >= CONFIG_STORE_DAC_FILTER_COUNT) {
+        ESP_LOGW(TAG, "invalid dac filter %u ignored", (unsigned)filter);
         return;
     }
     if (filter == s_dac_filter) {
         return;
     }
     s_dac_filter = filter;
-    cfg_write_u8(KEY_DAC_FILTER, filter);
+    cfg_write_u8(KEY_DAC_FILTER_V2, filter);
 }
 
 /* 输出档（QYOS「输出设置」移植）：只存 + 通知，硬件切换由

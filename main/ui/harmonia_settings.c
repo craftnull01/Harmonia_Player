@@ -515,18 +515,6 @@ static const char *hs_sound_name(uint8_t p)
     }
 }
 
-static const char *hs_filter_name(uint8_t f)
-{
-    switch (f) {
-    case CS43131_FILTER_FAST_LL: return "陡峭滚降";
-    case CS43131_FILTER_SLOW_LL: return "最小相位";
-    case CS43131_FILTER_SLOW_PC: return "线性相位";
-    case CS43131_FILTER_NOS: return "无过采样";
-    case CS43131_FILTER_FAST_PC: return "线性相位"; /* 旧五档兼容：展示为线性相位 */
-    default: return "陡峭滚降";
-    }
-}
-
 static const char *hs_loop_name(uint8_t m)
 {
     switch (m) {
@@ -668,19 +656,14 @@ static void hs_apply_sound_idx(int idx)
 
 static void hs_apply_filter_idx(int idx)
 {
-    static const uint8_t options[] = {
-        CS43131_FILTER_FAST_LL, CS43131_FILTER_SLOW_LL,
-        CS43131_FILTER_SLOW_PC, CS43131_FILTER_NOS
-    };
-    if (idx < 0 || idx >= 4) return;
-    uint8_t nf = options[idx];
-    if (cs43131_set_pcm_filter((cs43131_filter_t)nf) != ESP_OK) {
+    if (idx < 0 || idx >= (int)AUDIO_FILTER_MAX) return;
+    const audio_dac_filter_t nf = (audio_dac_filter_t)idx;
+    if (audio_set_dac_filter(nf) != ESP_OK) {
         ui_toast_show("滤波器切换失败");
         return;
     }
-    config_store_set_dac_filter(nf);
-    char msg[40];
-    snprintf(msg, sizeof(msg), "滤波 / %s", hs_filter_name(nf));
+    char msg[64];
+    snprintf(msg, sizeof(msg), "滤波 / %s", audio_get_dac_filter_name(nf));
     ui_toast_show(msg);
 }
 
@@ -781,7 +764,7 @@ static int hs_list_count(hs_list_kind_t kind)
     case HS_LIST_OUTPUT: return 3;
     case HS_LIST_HP_GAIN: return 3;
     case HS_LIST_SOUND: return SOUND_PRESET_COUNT;
-    case HS_LIST_FILTER: return 4;
+    case HS_LIST_FILTER: return (int)AUDIO_FILTER_MAX;
     case HS_LIST_SCREEN_OFF: return 6;
     case HS_LIST_LYRICS_OFF: return 3;
     case HS_LIST_ROTATE: return 4;
@@ -799,7 +782,6 @@ static const char *hs_list_item(hs_list_kind_t kind, int idx)
     static const char *const sleeps[] = { "关", "15 分钟", "30 分钟", "45 分钟", "60 分钟", "120 分钟" };
     static const char *const outputs[] = { "耳机", "线路输出", "直通" };
     static const char *const sounds[] = { "原声", "流行", "古典" };
-    static const char *const filters[] = { "陡峭滚降", "最小相位", "线性相位", "无过采样" };
     static const char *const screen_offs[] = { "15 秒", "30 秒", "1 分钟", "2 分钟", "5 分钟", "10 分钟" };
     static const char *const lyric_offs[] = { "1 分钟", "5 分钟", "10 分钟" };
     static const char *const rotations[] = { "不旋转", "90°", "180°", "270°" };
@@ -812,7 +794,7 @@ static const char *hs_list_item(hs_list_kind_t kind, int idx)
     case HS_LIST_OUTPUT: return outputs[idx];
     case HS_LIST_HP_GAIN: return hs_hp_gain_name((uint8_t)idx);
     case HS_LIST_SOUND: return sounds[idx];
-    case HS_LIST_FILTER: return filters[idx];
+    case HS_LIST_FILTER: return audio_get_dac_filter_name((audio_dac_filter_t)idx);
     case HS_LIST_SCREEN_OFF: return screen_offs[idx];
     case HS_LIST_LYRICS_OFF: return lyric_offs[idx];
     case HS_LIST_ROTATE: return rotations[idx];
@@ -860,12 +842,8 @@ static int hs_list_current(hs_list_kind_t kind)
         return s < SOUND_PRESET_COUNT ? (int)s : 0;
     }
     case HS_LIST_FILTER: {
-        uint8_t f = config_store_get_dac_filter();
-        if (f == CS43131_FILTER_FAST_LL) return 0;
-        if (f == CS43131_FILTER_SLOW_LL) return 1;
-        if (f == CS43131_FILTER_SLOW_PC || f == CS43131_FILTER_FAST_PC) return 2;
-        if (f == CS43131_FILTER_NOS) return 3;
-        return 0;
+        const audio_dac_filter_t f = audio_get_dac_filter();
+        return (unsigned)f < (unsigned)AUDIO_FILTER_MAX ? (int)f : 0;
     }
     case HS_LIST_SCREEN_OFF: {
         static const uint16_t values[] = { 15, 30, 60, 120, 300, 600 };
@@ -1023,17 +1001,17 @@ static void hs_build_audio(void)
                 ACT_AUDIO_GAIN);
     hs_row_text(173, 44, "音效模式", hs_sound_name(config_store_get_sound_preset()),
                 ACT_AUDIO_SOUND);
-    hs_row_text(217, 44, "过采样滤波", hs_filter_name(config_store_get_dac_filter()),
+    hs_row_text(217, 44, "过采样滤波", audio_get_dac_filter_name(audio_get_dac_filter()),
                 ACT_AUDIO_FILTER);
     hs_toggle_row(261, 44, "解除音量限制", config_store_get_volume_unlock(), ACT_AUDIO_UNLOCK);
 
     hs_label(s_parent, 18, 313, 426,
         "直通与1.73V增益仅用于外接音箱或高阻耳机。\n"
-        "过采样滤波：\n"
-        "陡峭滚降：20kHz内衰减最少，镜像抑制最彻底。\n"
-        "最小相位：高频轻微滚降，振铃集中在信号之后。\n"
-        "线性相位：全频段群延迟一致，时间关系不乱。\n"
-        "无过采样：不做数字过采样，靠模拟滤波收尾。",
+        "陡峭/最小相位：20kHz内衰减最少，抑制最强。\n"
+        "陡峭/线性相位：群延迟一致，但会产生预振铃。\n"
+        "缓慢/最小相位：高频略降，阻带抑制较浅。\n"
+        "缓慢/线性相位：群延迟一致，同样有预振铃。\n"
+        "无过采样(NOS)：关闭插值，有高频滚降和镜像。",
         harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_LEFT);
 }
 

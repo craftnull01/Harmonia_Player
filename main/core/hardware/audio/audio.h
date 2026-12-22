@@ -38,6 +38,40 @@ typedef enum {
 } audio_fs_t;
 
 /**
+ * @brief CS43131 PCM 过采样滤波器档位（0x090000 的 Bit[7:5] 组合）
+ *
+ * 枚举值是应用层逻辑编号，与 NVS / 设置菜单的排列顺序一致；具体寄存器位
+ * 映射由 cs43131 驱动完成。默认 FAST_MIN（陡峭滚降 + 最小相位 + 高通），
+ * 与芯片复位值一致。NOS 会关闭数字内插滤波，20kHz 附近会有明显高频滚降。
+ */
+typedef enum {
+    AUDIO_FILTER_FAST_MIN = 0,   /* 陡峭滚降 + 最小相位（默认） */
+    AUDIO_FILTER_FAST_LIN,       /* 陡峭滚降 + 线性相位 */
+    AUDIO_FILTER_SLOW_MIN,       /* 缓慢滚降 + 最小相位 */
+    AUDIO_FILTER_SLOW_LIN,       /* 缓慢滚降 + 线性相位 */
+    AUDIO_FILTER_NOS,            /* 无过采样（关闭内插滤波） */
+    AUDIO_FILTER_MAX,            /* 档位数量边界，不是合法选项 */
+} audio_dac_filter_t;
+
+/**
+ * @brief 切换 DAC 过采样滤波器并持久化
+ *
+ * 运行时切换会先软斜坡静音、等 150ms、写 0x090000 再恢复 PCM 控制寄存器；
+ * DAC 尚未上电时只记录档位和配置，下一次 cs43131_init() 上电配置直接写入
+ * （不额外等待）。非法枚举返回 ESP_ERR_INVALID_ARG；I2C 错误不写 NVS。
+ *
+ * @param filter 目标档位（AUDIO_FILTER_FAST_MIN ~ AUDIO_FILTER_NOS）
+ * @return ESP_OK 成功（含尚未上电的暂存）；其它为参数或 I2C 错误
+ */
+esp_err_t audio_set_dac_filter(audio_dac_filter_t filter);
+
+/** @brief 当前生效（或已暂存）的 DAC 过采样滤波器档位 */
+audio_dac_filter_t audio_get_dac_filter(void);
+
+/** @brief 过采样滤波器显示名；非法值回退到默认档名称 */
+const char *audio_get_dac_filter_name(audio_dac_filter_t filter);
+
+/**
  * @brief 初始化音频子系统（I2S 通道 + CS43131）
  *
  * 前置条件：touch_init() 已完成（I2C_NUM_0 总线已安装）。

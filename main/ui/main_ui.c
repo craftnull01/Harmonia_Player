@@ -773,15 +773,15 @@ static void toast_show(const char *text)
 /* ------------------------------------------------------------------ */
 /* 时间 / 输出 / 增益 文案                                             */
 /* ------------------------------------------------------------------ */
-static const char *filter_short(uint8_t filter)
+static const char *filter_short(audio_dac_filter_t filter)
 {
     switch (filter) {
-    case CS43131_FILTER_FAST_LL: return "快/低延迟";
-    case CS43131_FILTER_FAST_PC: return "快/相位";
-    case CS43131_FILTER_SLOW_LL: return "慢/低延迟";
-    case CS43131_FILTER_SLOW_PC: return "慢/相位";
-    case CS43131_FILTER_NOS:     return "无过采样";
-    default:                     return "自定义";
+    case AUDIO_FILTER_FAST_MIN: return "快/最小相位";
+    case AUDIO_FILTER_FAST_LIN: return "快/线性相位";
+    case AUDIO_FILTER_SLOW_MIN: return "慢/最小相位";
+    case AUDIO_FILTER_SLOW_LIN: return "慢/线性相位";
+    case AUDIO_FILTER_NOS:      return "无过采样";
+    default:                    return "自定义";
     }
 }
 
@@ -1702,23 +1702,16 @@ static bool toggle_battery_care(void)
 
 static void cycle_dac_filter(void)
 {
-    static const uint8_t options[] = {
-        CS43131_FILTER_FAST_LL, CS43131_FILTER_FAST_PC,
-        CS43131_FILTER_SLOW_LL, CS43131_FILTER_SLOW_PC, CS43131_FILTER_NOS
-    };
-    uint8_t cur = config_store_get_dac_filter();
-    int next = 0;
-    for (int i = 0; i < 5; ++i) {
-        if (options[i] == cur) {
-            next = (i + 1) % 5;
-            break;
-        }
+    audio_dac_filter_t cur = audio_get_dac_filter();
+    int next = (unsigned)cur < (unsigned)AUDIO_FILTER_MAX
+                   ? ((int)cur + 1) % (int)AUDIO_FILTER_MAX : 0;
+    audio_dac_filter_t nf = (audio_dac_filter_t)next;
+    if (audio_set_dac_filter(nf) != ESP_OK) {
+        toast_show("滤波器切换失败");
+        return;
     }
-    uint8_t nf = options[next];
-    cs43131_set_pcm_filter((cs43131_filter_t)nf);
-    config_store_set_dac_filter(nf);
-    char msg[48];
-        snprintf(msg, sizeof(msg), "数字滤波 / %s", filter_short(nf));
+    char msg[64];
+    snprintf(msg, sizeof(msg), "数字滤波 / %s", filter_short(nf));
     toast_show(msg);
     s_status_force = true;
 }
@@ -3124,7 +3117,7 @@ static void settings_refresh_values(void)
     }
     char buf[64];
     label_set_if_changed(s_set_val[0], "USB / 声卡模式");
-    snprintf(buf, sizeof(buf), "滤波 %s", filter_short(config_store_get_dac_filter()));
+    snprintf(buf, sizeof(buf), "滤波 %s", filter_short(audio_get_dac_filter()));
     label_set_if_changed(s_set_val[1], buf);
     label_set_if_changed(s_set_val[2], config_store_get_volume_unlock() ? "已解除" : "受保护");
     bool bt = bt_service_is_enabled();

@@ -65,6 +65,16 @@ static bool s_shutdown = false;
 
 static audio_fs_t cur_fs = AUDIO_FS_48000;
 static uint8_t volume_level = AUDIO_VOL_LEVEL_DEFAULT;
+/* 当前过采样滤波器档位（逻辑枚举）；硬件真正的生效状态由 cs43131 驱动保存。 */
+static audio_dac_filter_t s_current_filter = AUDIO_FILTER_FAST_MIN;
+
+static const char *const s_dac_filter_names[AUDIO_FILTER_MAX] = {
+    "陡峭 / 最小相位",
+    "陡峭 / 线性相位",
+    "缓慢 / 最小相位",
+    "缓慢 / 线性相位",
+    "无过采样 (NOS)",
+};
 
 /* 直通锁（QYOS「输出设置」的「直通」档）：true 时 DAC 数字音量固定写 0dB，
    音量档位照常记录、但不再转成衰减值（给外接耳放/功放用）。
@@ -198,6 +208,8 @@ static esp_err_t i2s_audio_init(void)
 /* 对外接口                                                            */
 /* ------------------------------------------------------------------ */
 
+static void audio_restore_dac_filter(void);
+
 esp_err_t audio_init(void)
 {
     esp_err_t ret = i2s_audio_init();
@@ -216,10 +228,11 @@ esp_err_t audio_init(void)
         ESP_LOGW(TAG, "alloc silence flush buffer failed, skip DMA preload");
     }
 
-    /* 开机应用 NVS 里的过采样滤波器：cs43131_init 内部会写 0x090000，
-       故必须先设置静态档位（DAC 未 ready 时只更新缓存、不访问 I2C），
-       这样上电写入值与用户上次选择一致；默认 0x02 与改动前逐位相同。 */
-    cs43131_set_pcm_filter((cs43131_filter_t)config_store_get_dac_filter());
+    /* 开机恢复 NVS 里的过采样滤波器：cs43131_init 在复位及上电配置阶段会
+       直接写 0x090000，因此这里只把档位预置到驱动的静态缓存（DAC 未 ready
+       时不访问 I2C）；这样上电写入值就与用户上次选择一致，无需再走运行期
+       切换的 150ms 静音等待。 */
+    audio_restore_dac_filter();
 
     ret = cs43131_init();
     if (ret != ESP_OK) {
@@ -246,6 +259,54 @@ esp_err_t audio_init(void)
 bool audio_is_initialized(void)
 {
     return s_audio_inited;
+}
+
+static void audio_restore_dac_filter(void)
+{
+    uint8_t saved = config_store_get_dac_filter();
+    if (saved >= (uint8_t)AUDIO_FILTER_MAX) {
+        saved = (uint8_t)AUDIO_FILTER_FAST_MIN;
+    }
+    s_current_filter = (audio_dac_filter_t)saved;
+    ESP_LOGI(TAG, "dac filter restore prepare: %s (%u)",
+             audio_get_dac_filter_name(s_current_filter), (unsigned)saved);
+    /* 未上电时驱动返回 ESP_ERR_NOT_FOUND，但已经把档位记入 s_filter，
+       cs43131_init() 的完整上电配置随后会写进 0x090000。 */
+    (void)cs43131_set_pcm_filter(s_current_filter);
+}
+
+esp_err_t audio_set_dac_filter(audio_dac_filter_t filter)
+{
+    if ((unsigned)filter >= (unsigned)AUDIO_FILTER_MAX) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    const esp_err_t ret = cs43131_set_pcm_filter(filter);
+    if (ret != ESP_OK && ret != ESP_ERR_NOT_FOUND) {
+        ESP_LOGE(TAG, "set dac filter %u failed: %s", (unsigned)filter,
+                 esp_err_to_name(ret));
+        return ret;
+    }
+
+    s_current_filter = filter;
+    config_store_set_dac_filter((uint8_t)filter);
+    ESP_LOGI(TAG, "dac filter -> %s (%u)%s",
+             audio_get_dac_filter_name(filter), (unsigned)filter,
+             ret == ESP_ERR_NOT_FOUND ? " [staged until DAC power-up]" : "");
+    return ESP_OK;
+}
+
+audio_dac_filter_t audio_get_dac_filter(void)
+{
+    return s_current_filter;
+}
+
+const char *audio_get_dac_filter_name(audio_dac_filter_t filter)
+{
+    if ((unsigned)filter >= (unsigned)AUDIO_FILTER_MAX) {
+        return s_dac_filter_names[0];
+    }
+    return s_dac_filter_names[filter];
 }
 
 /* 配置 CS43131 + I2S 到指定采样率（静音 → 切采样率 → 重配 I2S → 冲刷 DMA → 取消静音） */

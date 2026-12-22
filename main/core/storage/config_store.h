@@ -96,11 +96,12 @@ extern "C" {
  *     ~1.3s），关闭则只认"缓存文件有效"直接进主界面、**跳过指针探针**（换卡
  *     也不额外检查——缓存文件跟着卡走，换卡就是没文件、自然重扫）。
  *     全局键，不进配置槽位。
- *   - DAC 过采样滤波器 dac_filter（u8，默认 **0x02** = 快速滚降 + 最小相位 +
- *     高通）：设置菜单 →「音频输出」→「过采样滤波器」五档切换（见
- *     core/hardware/audio/cs43131.h 的 cs43131_filter_t 与
- *     ideas_and_exps/CS43131_FILTER_OPTIONS.md）。本模块只存储，硬件切换由
- *     UI 调 cs43131_set_pcm_filter()（内部静音 150ms）完成。全局键，不进槽位。
+ *   - DAC 过采样滤波器 dac_filter（u8 逻辑档位，默认 **0** = AUDIO_FILTER_FAST_MIN）：
+ *     设置菜单 →「音频输出」→「过采样滤波」五档切换。档位定义见
+ *     core/hardware/audio/audio.h 的 audio_dac_filter_t；本模块只存储，
+ *     硬件切换与持久化入口统一为 audio_set_dac_filter()。全局键，不进槽位。
+ *     旧固件把 0x090000 的原始寄存器值存在 dacfilter；首次加载会按旧值迁移到
+ *     dacfilter2 的逻辑档位（旧键只读不动），避免 0x02 被误当作新档位 2。
  *   - 解除音量限制 volume_unlock（bool，默认**关**）：设置菜单 →「音频输出」→
  *     「解除音量限制」。开启后 DAC 有效档 = 用户档 + 9（1 档 = 原 10 档、
  *     30 档 = DAC 满音量），用户可见音量范围仍是 0~30。全局键，不进配置槽位
@@ -173,7 +174,8 @@ extern "C" {
 #define CONFIG_STORE_VOLUME_DEFAULT     15u  /* 音量档位默认 15/30 = 50%（NVS 无设置时） */
 #define CONFIG_STORE_VOLUME_MIN         0u   /* 0 = 静音 */
 #define CONFIG_STORE_VOLUME_MAX         30u  /* 上限：1~30 线性映射 35%~85% */
-#define CONFIG_STORE_DAC_FILTER_DEFAULT 0x02u /* DAC 过采样滤波器默认：快速滚降 + 最小相位 + 高通 */
+#define CONFIG_STORE_DAC_FILTER_DEFAULT 0u /* AUDIO_FILTER_FAST_MIN：陡峭/最小相位，对应旧 raw 0x02 */
+#define CONFIG_STORE_DAC_FILTER_COUNT   5u /* 0~4，顺序与 audio_dac_filter_t 一致 */
 #define CONFIG_STORE_VOLUME_UNLOCK_DEFAULT 0u  /* 解除音量限制默认关 */
 /* 输出档默认「线路」= 3：等于移植前 CS43131 固定写的 0x1E/0x30，老用户升级后
    硬件状态不变（见 core/hardware/audio/cs43131.h 的 cs43131_out_profile_t）。 */
@@ -425,11 +427,11 @@ bool config_store_get_shuffle_deterministic(void);
 bool config_store_get_clock_style(void);
 
 /**
- * @brief DAC 过采样滤波器当前选择（原始寄存器值 0x090000；默认 0x02）
+ * @brief DAC 过采样滤波器当前逻辑档位（0~4，对应 audio_dac_filter_t；默认 0）
  *
- * 取值对应 cs43131_filter_t：0x02 最小相位陡降（默认）/ 0x42 线性相位陡降 /
- * 0x82 最小相位缓降 / 0xC2 线性相位缓降 / 0x22 无过采样（NOS）。
- * ⚠ 本模块只存储；实际切换由 UI 调 cs43131_set_pcm_filter() 完成。
+ * 0 陡峭/最小相位（默认）、1 陡峭/线性相位、2 缓慢/最小相位、
+ * 3 缓慢/线性相位、4 无过采样 (NOS)。
+ * ⚠ 本模块只存储；正常切换请调用 audio_set_dac_filter()。
  */
 uint8_t config_store_get_dac_filter(void);
 
@@ -751,11 +753,11 @@ void config_store_set_shuffle_deterministic(bool on);
 void config_store_set_clock_style(bool armed);
 
 /**
- * @brief 设置 DAC 过采样滤波器并持久化（全局键 dacfilter，不进槽位）
+ * @brief 设置 DAC 过采样滤波器逻辑档位并持久化（全局键 dacfilter2，不进槽位）
  *
- * @param filter 原始 0x090000 值；仅接受 0x02/0x42/0x82/0xC2/0x22，其它值忽略
- * ⚠ 本模块只存储；调用方随后需调 cs43131_set_pcm_filter() 使硬件立即生效
- *   （DAC 未初始化时会自动保存，重启后由 audio_init 应用）。
+ * @param filter audio_dac_filter_t 的整数值 0~4；越界值忽略
+ * ⚠ 本模块只存储；正常切换请统一调用 audio_set_dac_filter()，由它控制
+ *   静音时序并在成功后调用本接口。旧键 dacfilter 仅用于首次迁移。
  */
 void config_store_set_dac_filter(uint8_t filter);
 

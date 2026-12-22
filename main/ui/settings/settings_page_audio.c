@@ -10,14 +10,12 @@
  *        直通 = 线路档 + 数字音量锁 0 dB（QYOS 的「直通锁定 / 固定 0 dB」语义）。
  *   2. 耳机增益：直接一行、点按在 0.5V → 1.0V → 1.73V 轮换（QYOS 移植项，
  *      实质是输出满幅电压；线路/直通档下显示"不可用"，点击只弹提示）。
- *   3. DAC 滤波：子菜单 5 档，点击立即切换并持久化（配置键 dacfilter）。
+ *   3. DAC 滤波：子菜单 5 档，点击立即切换并持久化（audio_set_dac_filter，键 dacfilter2）。
  *   4. 解除音量限制：点开是警告弹窗，取消可点，确认按钮红色且 10 秒倒计时
  *      结束后才可点；确认后按 VOLUME_UNLOCK.md 的简化版语义开启。
  *
- * 滤波器档位映射（0x090000 原始值，见 core/hardware/audio/cs43131.h）：
- *   0x22 NOS（无过采样）/ 0xC2 Slow+PC（线性相位缓降）/
- *   0x42 Fast+PC（线性相位陡降）/ 0x82 Slow+LL（最小相位缓降）/
- *   0x02 Fast+LL（最小相位陡降，默认）。
+ * 滤波器统一使用 audio.h 的 audio_dac_filter_t 五档（陡峭/缓慢 × 最小/线性相位 + NOS），
+ * 寄存器位映射与静音切换由 cs43131.c 统一负责。
  *
  * ⚠ 本文件是 unity build 片段：不要加进 main/CMakeLists.txt。
  */
@@ -42,19 +40,18 @@ static const char *const OUT_MODE_NAME[OUT_MODE_COUNT] = {
 static const char *const HP_GAIN_NAME[HP_GAIN_COUNT] = { "0.5V", "1.0V", "1.73V" };
 static const char *const HP_GAIN_IMP[HP_GAIN_COUNT]  = { "低阻 16Ω", "中阻 32Ω", "仅高阻 ≥600Ω" };
 
-/* DAC 过采样滤波器：0x090000 原始值（详见 ideas_and_exps/CS43131_FILTER_OPTIONS.md）。
-   显示顺序按产品要求：无过采样 → 线性相位缓降/陡降 → 最小相位缓降/陡降。 */
+/* DAC 过采样滤波器：统一逻辑档位；按设置页一致顺序展示。 */
 typedef struct {
     uint8_t     value;
     const char *name;
 } audio_filter_option_t;
 
 static const audio_filter_option_t AUDIO_FILTER_OPTIONS[] = {
-    { 0x22, "无过采样" },
-    { 0xC2, "线性相位缓降" },
-    { 0x42, "线性相位陡降" },
-    { 0x82, "最小相位缓降" },
-    { 0x02, "最小相位陡降" },
+    { AUDIO_FILTER_FAST_MIN, "陡峭 / 最小相位" },
+    { AUDIO_FILTER_FAST_LIN, "陡峭 / 线性相位" },
+    { AUDIO_FILTER_SLOW_MIN, "缓慢 / 最小相位" },
+    { AUDIO_FILTER_SLOW_LIN, "缓慢 / 线性相位" },
+    { AUDIO_FILTER_NOS,      "无过采样 (NOS)" },
 };
 #define AUDIO_FILTER_COUNT  (sizeof(AUDIO_FILTER_OPTIONS) / sizeof(AUDIO_FILTER_OPTIONS[0]))
 
@@ -297,14 +294,15 @@ static void dac_filter_row_cb(lv_event_t *e)
         return;
     }
     const uint8_t value = AUDIO_FILTER_OPTIONS[idx].value;
-    esp_err_t err = cs43131_set_pcm_filter((cs43131_filter_t)value);
-    if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
-        ESP_LOGW(TAG, "apply dac filter 0x%02x failed: %s", value,
+    esp_err_t err = audio_set_dac_filter((audio_dac_filter_t)value);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "apply dac filter %u failed: %s", (unsigned)value,
                  esp_err_to_name(err));
+        return;
     }
-    config_store_set_dac_filter(value);
     dac_filter_refresh();
-    ESP_LOGI(TAG, "dac filter -> %s (0x%02x)", AUDIO_FILTER_OPTIONS[idx].name, value);
+    ESP_LOGI(TAG, "dac filter -> %s (%u)", audio_get_dac_filter_name((audio_dac_filter_t)value),
+             (unsigned)value);
 }
 
 /* DAC 滤波子页：5 个单选项，无说明文字 */
