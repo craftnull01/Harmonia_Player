@@ -99,14 +99,18 @@ static const char *TAG = "harmonia_ui";
 #define ROW_H          53
 #define LIB_ROWS       9
 /*
- * 曲库正文统一使用 24px NPF 全字库。上一版放大到 28.8px，本轮按要求再
- * 缩小 30%：24 * 215 / 256 ≈ 20.2px。transform 不参与 LVGL 排版，因此
- * 给标题一个按缩放反算的逻辑宽度（310px × 215/256 ≈ 260px），让省略号
- * 和滚动判定仍按实际可见宽度工作。
+ * 曲库正文统一使用 24px NPF 全字库。上一版为 20.2px，本轮按要求再放大
+ * 10%：24 * 237 / 256 ≈ 22.2px。transform 不参与 LVGL 排版，因此按缩放
+ * 反算逻辑宽度，让省略号和滚动判定仍以实际可见宽度为准。
+ *
+ * 文件夹行仍在右侧保留“>”入口，标题不与箭头相碰；全部曲目行删除了
+ * 文件格式列，标题可见宽度从 260px 扩到 304px，直到竖向滚动条左侧。
  */
-#define LIB_TITLE_FONT_ZOOM    215
+#define LIB_TITLE_FONT_ZOOM    237
 #define LIB_TITLE_VISIBLE_W    260
 #define LIB_TITLE_LAYOUT_W     ((LIB_TITLE_VISIBLE_W * 256) / LIB_TITLE_FONT_ZOOM)
+#define LIB_SONG_TITLE_VISIBLE_W 304
+#define LIB_SONG_TITLE_LAYOUT_W  ((LIB_SONG_TITLE_VISIBLE_W * 256) / LIB_TITLE_FONT_ZOOM)
 #define LIB_TITLE_Y            7
 #define SPEC_BARS      26
 #define WAVE_SEGS      24
@@ -1401,7 +1405,6 @@ static void build_main_screen(lv_obj_t *scr)
     const lv_font_t *f_mono = &font_grid_mono_14;
     const lv_font_t *f_num = harmonia_font_num();
     /* 中文字体只覆盖常用字，f_body 在运行期挂了系统 NPF 兜底以容纳任意歌名。 */
-    const lv_font_t *f_icon12 = &lv_font_montserrat_12;
     const lv_font_t *f_icon32 = &lv_font_montserrat_32;
     const lv_font_t *f_icon38 = &lv_font_montserrat_38;
 
@@ -1479,9 +1482,6 @@ static void build_main_screen(lv_obj_t *scr)
     lv_obj_add_flag(wave_hit, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_event_cb(wave_hit, wave_seek_cb, LV_EVENT_RELEASED, NULL);
 
-    /* 不可见的左/下/上边缘提示线，仅作低对比度可发现性提示，不抢视觉。 */
-    label_make(s_main, 2, 196, 12, LV_SYMBOL_LEFT, f_icon12, HC_MUTED, false, LV_TEXT_ALIGN_LEFT);
-    label_make(s_main, 199, 448, 60, LV_SYMBOL_UP, f_icon12, HC_MUTED, false, LV_TEXT_ALIGN_CENTER);
     /* 底栏三个热区与主屏所有子对象都冒泡到 s_main 的根手势回调。 */
     events_bubble_recursive(s_main);
 }
@@ -2173,23 +2173,26 @@ static void control_open(void)
     hline(s_overlay, 0, 346, HW);
 
     /*
-     * 底部 4 个入口：四列等宽 115px，标题统一放大到 32px，共用同一 y 与
-     * 缩放中心，确保“设置”与睡眠、输出、时钟在同一条水平中心线上。
-     * 睡眠/输出状态较上一版（zoom 512，32px）缩小 40%：16 * 307 / 256
-     * ≈ 19.2px；同时下移到 402，和 351 起的标题留出呼吸空间。
+     * 底部 4 个入口：四列等宽 115px，标题统一放大到 32px，位于 114px
+     * 区域的纵向中心（y=388，实测字墨约 389..417，中心 403）。
+     * 睡眠/输出状态缩小 40%：16 * 307 / 256 ≈ 19.2px，放在标题下方的
+     * y=430（字墨约 431..447），与标题留 13px 间距，不再遮住标题。
+     * 受点阵字形左右留白影响，居中后的字墨中心会有约 1..2px 偏差；
+     * 按实测结果对四列做 1px 级微调，让它们在各自 115px 区域内视觉居中。
      */
+    static const int8_t k_tile_nudge_x[4] = { 1, 0, 2, 1 };
     static const char *const k_tile_name[4] = {"设置", "睡眠", "输出", "时钟"};
     for (int i = 0; i < 4; ++i) {
         int x = i * 115;
         if (i > 0) {
             vline(s_overlay, x, 346, 114);
         }
-        lv_obj_t *title = label_make(s_overlay, x, 351, 115, k_tile_name[i], f_body, HC_INK, false, LV_TEXT_ALIGN_CENTER);
+        lv_obj_t *title = label_make(s_overlay, x + k_tile_nudge_x[i], 388, 115, k_tile_name[i], f_body, HC_INK, false, LV_TEXT_ALIGN_CENTER);
         lv_obj_set_style_transform_zoom(title, 512, 0);
         lv_obj_set_style_transform_pivot_x(title, 57, 0);
         lv_obj_set_style_transform_pivot_y(title, 0, 0);
         if (i == 1 || i == 2) {
-            s_cc_val[i] = label_make(s_overlay, x, 402, 115, "---", f_body, HC_INK, false, LV_TEXT_ALIGN_CENTER);
+            s_cc_val[i] = label_make(s_overlay, x, 430, 115, "---", f_body, HC_INK, false, LV_TEXT_ALIGN_CENTER);
             lv_obj_set_style_transform_zoom(s_cc_val[i], 307, 0);
             lv_obj_set_style_transform_pivot_x(s_cc_val[i], 57, 0);
             lv_obj_set_style_transform_pivot_y(s_cc_val[i], 0, 0);
@@ -2460,12 +2463,8 @@ static void lib_refresh_rows(bool reset_scroll)
             selected = s_status.has_song && gi == s_status.cur_global;
             snprintf(num, sizeof(num), "%02u", (unsigned)(gi + 1u));
             playlist_song_display_name(raw, title, sizeof(title));
-            const char *dot = strrchr(raw, '.');
-            if (dot != NULL && dot[1] != '\0') {
-                snprintf(tag, sizeof(tag), "%s", dot + 1);
-            } else {
-                snprintf(tag, sizeof(tag), "音频");
-            }
+            /* 全部曲目不再显示右侧格式列，把宽度让给歌曲名。 */
+            tag[0] = '\0';
         }
         /*
          * 选中行允许横向循环滚动长歌名，其余行固定单行省略。
@@ -2475,6 +2474,15 @@ static void lib_refresh_rows(bool reset_scroll)
         if (lv_label_get_long_mode(s_lib_row_title[slot]) != title_mode) {
             lv_label_set_long_mode(s_lib_row_title[slot], title_mode);
         }
+        int32_t title_layout_w = (s_lib_tab_idx == 0) ? LIB_TITLE_LAYOUT_W : LIB_SONG_TITLE_LAYOUT_W;
+        if (lv_obj_get_width(s_lib_row_title[slot]) != title_layout_w) {
+            lv_obj_set_width(s_lib_row_title[slot], title_layout_w);
+        }
+        if (s_lib_tab_idx == 0) {
+            lv_obj_remove_flag(s_lib_row_tag[slot], LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_lib_row_tag[slot], LV_OBJ_FLAG_HIDDEN);
+        }
         label_set_if_changed(s_lib_row_num[slot], num);
         label_set_if_changed(s_lib_row_title[slot], title);
         label_set_if_changed(s_lib_row_tag[slot], tag);
@@ -2482,7 +2490,9 @@ static void lib_refresh_rows(bool reset_scroll)
         lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
         lv_obj_set_style_text_color(s_lib_row_title[slot], cc(selected ? HC_PAPER : HC_INK), 0);
         lv_obj_set_style_text_color(s_lib_row_num[slot], cc(selected ? HC_ORANGE : HC_MUTED), 0);
-        lv_obj_set_style_text_color(s_lib_row_tag[slot], cc(selected ? HC_ORANGE : HC_MUTED), 0);
+        if (s_lib_tab_idx == 0) {
+            lv_obj_set_style_text_color(s_lib_row_tag[slot], cc(HC_MUTED), 0);
+        }
     }
     if (s_lib_empty != NULL) {
         if (count == 0u) {
@@ -2801,9 +2811,9 @@ static void library_open(void)
         lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_event_cb(row, lib_row_cb, LV_EVENT_CLICKED, (void *)(intptr_t)slot);
         s_lib_row_num[slot] = label_make(row, 6, 17, 26, "01", f_mono, HC_MUTED, false, LV_TEXT_ALIGN_LEFT);
-        /* 歌曲名/目录名统一 NPF 24px，本轮视觉字号约 20.2px；逻辑宽度
-         * 按缩放反算，可见范围仍是 x=36..295，右侧保留间隙给类型/箭头列。 */
-        s_lib_row_title[slot] = label_make(row, 36, LIB_TITLE_Y, LIB_TITLE_LAYOUT_W, "",
+        /* 歌曲名/目录名统一 NPF 24px，本轮视觉字号约 22.2px；逻辑宽度
+         * 随页签切换：文件夹行保留右侧箭头，歌曲行扩展到滚动条左侧。 */
+        s_lib_row_title[slot] = label_make(row, 36, LIB_TITLE_Y, LIB_SONG_TITLE_LAYOUT_W, "",
                                             f_title, HC_INK, true, LV_TEXT_ALIGN_LEFT);
         /* 省略号模式必须先固定单行高度；自动高度永远不会判定为纵向溢出，
          * LVGL 会把文字换成两行后把末尾省略号裁掉。 */
@@ -2812,6 +2822,7 @@ static void library_open(void)
         lv_obj_set_style_transform_pivot_y(s_lib_row_title[slot], 0, 0);
         lv_obj_set_style_transform_zoom(s_lib_row_title[slot], LIB_TITLE_FONT_ZOOM, 0);
         lv_obj_set_style_anim_duration(s_lib_row_title[slot], 5200, 0);
+        /* 该标签在文件夹页仅显示“>”入口；在全部曲目页会隐藏，不显示格式。 */
         s_lib_row_tag[slot] = label_make(row, 304, 17, 40, "", f_body, HC_MUTED, true, LV_TEXT_ALIGN_RIGHT);
         deco_rect(row, 0, ROW_H - 1, LIB_LIST_W, 1, HC_SECONDARY, false);
     }

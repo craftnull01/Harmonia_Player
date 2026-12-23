@@ -282,6 +282,22 @@ static lv_obj_t *hs_label(lv_obj_t *p, int x, int y, int w,
     return o;
 }
 
+/* 底部说明统一用 24px 全字库按 80% 缩放（约 19.2px），与 24px 的设置项形成层级。
+ * LVGL 的 transform 不参与换行排版，对象宽度要按缩放倍数反算，
+ * 这样可见宽度才是指定值，既不会提前折行，也不会越出右侧屏幕边界。 */
+#define HS_NOTE80_ZOOM 205
+static lv_obj_t *hs_note80(int x, int y, int visible_w, const char *text, uint32_t color)
+{
+    int layout_w = (visible_w * 256 + HS_NOTE80_ZOOM - 1) / HS_NOTE80_ZOOM;
+    lv_obj_t *o = hs_label(s_parent, x, y, layout_w, text,
+                           harmonia_font_content(), color, LV_TEXT_ALIGN_LEFT);
+    lv_obj_set_style_text_line_space(o, 0, 0);
+    lv_obj_set_style_transform_zoom(o, HS_NOTE80_ZOOM, 0);
+    lv_obj_set_style_transform_pivot_x(o, 0, 0);
+    lv_obj_set_style_transform_pivot_y(o, 0, 0);
+    return o;
+}
+
 /* 设置项统一用现有 16px 点阵字做 +50% 变换：左列以左上为锚，右值以右上为锚，
    避免重新打包字体，也避免把长值推到屏幕之外。 */
 static void hs_scale_item_label(lv_obj_t *label, bool right_anchor)
@@ -978,11 +994,6 @@ static void hs_build_playback(void)
     hs_toggle_row(196, 54, "确定性随机", s_det_random, ACT_PLAY_DET_RANDOM);
     hs_sleep_name(buf, sizeof(buf));
     hs_row_text(250, 54, "睡眠定时", buf, ACT_PLAY_SLEEP);
-    hs_label(s_parent, 20, 327, 420,
-             "循环模式：全部循环 / 列表循环 / 单曲循环。\n"
-             "播放模式：随机播放 / 顺序播放。\n"
-             "睡眠定时到点后自动关闭播放器。",
-             harmonia_font_cjk(), s_pal.mid_grey, LV_TEXT_ALIGN_LEFT);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1005,14 +1016,18 @@ static void hs_build_audio(void)
                 ACT_AUDIO_FILTER);
     hs_toggle_row(261, 44, "解除音量限制", config_store_get_volume_unlock(), ACT_AUDIO_UNLOCK);
 
-    hs_label(s_parent, 18, 313, 426,
-        "直通与1.73V增益仅用于外接音箱或高阻耳机。\n"
-        "陡峭/最小相位：20kHz内衰减最少，抑制最强。\n"
-        "陡峭/线性相位：群延迟一致，但会产生预振铃。\n"
-        "缓慢/最小相位：高频略降，阻带抑制较浅。\n"
-        "缓慢/线性相位：群延迟一致，同样有预振铃。\n"
-        "无过采样(NOS)：关闭插值，有高频滚降和镜像。",
-        harmonia_font_cjk(), s_pal.ink, LV_TEXT_ALIGN_LEFT);
+    /*
+     * 音色说明按参考文档压缩为每档一行，保留听感关键词与代表曲风。
+     * 使用 80% 字号能完整显示五档说明；安全警告缩成一行保留。
+     */
+    hs_note80(16, 305, 438,
+        "直通/1.73V增益仅限外接音箱或高阻耳机。\n"
+        "陡峭/线性相位：清晰规整，交响、室内乐、原声。\n"
+        "缓降/线性相位：自然柔和，轻音乐、爵士、乡村。\n"
+        "缓降/最小相位：人声温润，流行、R&B、民谣。\n"
+        "陡峭/最小相位：凌厉紧实，摇滚、电子、金属。\n"
+        "无过采样：顺滑、模拟韵味，爵士、蓝调、黑胶。",
+        s_pal.ink);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1052,13 +1067,6 @@ static void hs_build_bluetooth(void)
     s_bt_pair_shown = count;
     if (bt_service_is_enabled()) {
         hs_row_text(198, 54, "搜索设备", "搜索  >", ACT_BT_SEARCH);
-        hs_label(s_parent, 20, 263, 420,
-                 "点击搜索设备可查找附近设备并配对。\n点击已配对设备可直接回连。",
-                 harmonia_font_cjk(), s_pal.mid_grey, LV_TEXT_ALIGN_LEFT);
-    } else {
-        hs_label(s_parent, 20, 216, 420,
-                 "开启蓝牙后可搜索附近的新设备。\n点击已配对设备可直接回连。",
-                 harmonia_font_cjk(), s_pal.mid_grey, LV_TEXT_ALIGN_LEFT);
     }
 }
 
@@ -1269,12 +1277,6 @@ static void hs_build_display(void)
     hs_row_text(142, 54, "歌词显示超时", buf, ACT_DISPLAY_LYRIC_OFF);
     hs_row_text(196, 54, "旋转方向", hs_rotation_name(config_store_get_display_rotation()),
                 ACT_DISPLAY_ROTATE);
-    hs_label(s_parent, 20, 286, 420,
-             "屏幕超时：\n"
-             "15秒 / 30秒 / 1分钟 / 2分钟 / 5分钟 / 10分钟\n"
-             "歌词显示超时：1分钟 / 5分钟 / 10分钟\n"
-             "旋转方向：不旋转 / 90 / 180 / 270 度",
-             harmonia_font_cjk(), s_pal.mid_grey, LV_TEXT_ALIGN_LEFT);
 }
 
 static void hs_refresh_power_values(bool force)
@@ -1352,11 +1354,6 @@ static void hs_build_theme(void)
     bool awake = watchface_get_awake_style();
     hs_row_text(142, 54, "待机时钟风格", awake ? k_clock_names[1] : k_clock_names[0],
                 ACT_CLOCK_SELECT);
-    hs_label(s_parent, 20, 230, 420,
-             "点击右侧主题名称，在列表中选择即可直接切换。\n"
-             "待机时钟风格可选标准作战或初号机觉醒。\n"
-             "低电量且未充电时，仍会优先显示紧急事态。",
-             harmonia_font_cjk(), s_pal.mid_grey, LV_TEXT_ALIGN_LEFT);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1370,10 +1367,10 @@ static void hs_build_enclave(void)
     hs_label(s_parent, 20, 190, 420,
              "飞地与交互域互斥，需重启进入，\n进入后播放器停止工作。",
              harmonia_font_cjk(), s_pal.orange, LV_TEXT_ALIGN_LEFT);
-    hs_label(s_parent, 20, 272, 420,
-             "飞地模式提供 USB 声卡 / USB 传歌等独立功能。\n"
-             "进入前会保存播放进度并关闭音频输出。",
-             harmonia_font_cjk(), s_pal.mid_grey, LV_TEXT_ALIGN_LEFT);
+    hs_note80(20, 270, 430,
+              "飞地模式提供 USB 声卡 / USB 传歌等独立功能。\n"
+              "进入前会保存播放进度并关闭音频输出。",
+              s_pal.ink);
 }
 
 static void hs_build_about(void)
@@ -1393,9 +1390,9 @@ static void hs_build_about(void)
                  (unsigned)(tenths / 10u), (unsigned)(tenths % 10u), (unsigned)used_pct);
     }
     hs_row_text(250, 54, "存储卡容量", storage, -1);
-    hs_label(s_parent, 20, 337, 420,
-             "Harmonia Player\n开放、专注音乐播放的播放器固件。",
-             harmonia_font_cjk(), s_pal.mid_grey, LV_TEXT_ALIGN_LEFT);
+    hs_note80(20, 333, 430,
+              "Harmonia Player\n开放、专注音乐播放的播放器固件。",
+              s_pal.ink);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1460,10 +1457,6 @@ static void hs_build_time(void)
     hs_time_row(142, "时间设置", ACT_TIME_TIME, &s_time_clock_text);
     hs_time_row(196, "时区设置", ACT_TIME_TZ, &s_time_tz_text);
     hs_time_row(250, "时间格式", ACT_TIME_FORMAT, &s_time_fmt_text);
-    hs_label(s_parent, 20, 327, 420,
-             "点击右侧的值可设置日期、时间与时区。\n"
-             "RTC 使用本地墙钟时间；改时区会保持绝对时刻不变。",
-             harmonia_font_cjk(), s_pal.mid_grey, LV_TEXT_ALIGN_LEFT);
     s_time_last_ms = 0;
     hs_refresh_time_values(true);
 }

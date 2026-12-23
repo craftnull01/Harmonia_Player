@@ -14,7 +14,7 @@
  *   4. 解除音量限制：点开是警告弹窗，取消可点，确认按钮红色且 10 秒倒计时
  *      结束后才可点；确认后按 VOLUME_UNLOCK.md 的简化版语义开启。
  *
- * 滤波器统一使用 audio.h 的 audio_dac_filter_t 五档（陡峭/缓慢 × 最小/线性相位 + NOS），
+ * 滤波器统一使用 audio.h 的 audio_dac_filter_t 五档（陡峭/缓降 × 最小/线性相位 + NOS），
  * 寄存器位映射与静音切换由 cs43131.c 统一负责。
  *
  * ⚠ 本文件是 unity build 片段：不要加进 main/CMakeLists.txt。
@@ -49,8 +49,8 @@ typedef struct {
 static const audio_filter_option_t AUDIO_FILTER_OPTIONS[] = {
     { AUDIO_FILTER_FAST_MIN, "陡峭 / 最小相位" },
     { AUDIO_FILTER_FAST_LIN, "陡峭 / 线性相位" },
-    { AUDIO_FILTER_SLOW_MIN, "缓慢 / 最小相位" },
-    { AUDIO_FILTER_SLOW_LIN, "缓慢 / 线性相位" },
+    { AUDIO_FILTER_SLOW_MIN, "缓降 / 最小相位" },
+    { AUDIO_FILTER_SLOW_LIN, "缓降 / 线性相位" },
     { AUDIO_FILTER_NOS,      "无过采样 (NOS)" },
 };
 #define AUDIO_FILTER_COUNT  (sizeof(AUDIO_FILTER_OPTIONS) / sizeof(AUDIO_FILTER_OPTIONS[0]))

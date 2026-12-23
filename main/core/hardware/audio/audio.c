@@ -71,8 +71,8 @@ static audio_dac_filter_t s_current_filter = AUDIO_FILTER_FAST_MIN;
 static const char *const s_dac_filter_names[AUDIO_FILTER_MAX] = {
     "陡峭 / 最小相位",
     "陡峭 / 线性相位",
-    "缓慢 / 最小相位",
-    "缓慢 / 线性相位",
+    "缓降 / 最小相位",
+    "缓降 / 线性相位",
     "无过采样 (NOS)",
 };
 
