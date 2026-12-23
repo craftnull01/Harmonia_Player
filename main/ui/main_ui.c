@@ -263,7 +263,6 @@ static int s_sheet_progress;
 static lv_point_t s_sheet_touch_start;
 static lv_indev_t *s_sheet_indev;
 static lv_obj_t *s_overlay;
-static lv_obj_t *s_confirm;
 
 /* 播放页右侧左滑的全屏封面。图像解码在低优先级 PSRAM 栈任务中完成，
  * LVGL 任务只持有当前显示图和缓存的所有权；关闭抽屉时保留一张已解码封面，
@@ -381,9 +380,6 @@ static bool s_lyr_touch_tracking;
 static bool s_lyr_touch_dragging;
 static lv_point_t s_lyr_touch_start;
 static uint32_t s_lyr_resume_at_ms;
-
-/* 设置九宫格 */
-static lv_obj_t *s_set_val[9];
 
 static void settings_open(void);
 static void cover_view_on_destroy(void);
@@ -578,9 +574,6 @@ static void overlay_clear_refs(void)
     s_lyr_touch_tracking = false;
     s_lyr_touch_dragging = false;
     s_lyr_resume_at_ms = 0;
-    for (int i = 0; i < 9; ++i) {
-        s_set_val[i] = NULL;
-    }
 }
 
 static void sheet_anim_exec_cb(void *var, int32_t v);
@@ -595,10 +588,6 @@ static void overlay_destroy_only(void)
     /* 先让在途封面解码失效并断开图像控件引用，再删覆盖层；已解码的缓存保留，
      * 避免关闭/重新打开时反复解码同一张封面。 */
     cover_view_on_destroy();
-    if (s_confirm != NULL) {
-        lv_obj_del(s_confirm);
-        s_confirm = NULL;
-    }
     if (s_overlay != NULL) {
         lv_anim_delete(s_overlay, sheet_anim_exec_cb);
         /* 歌词滚动动画以内部滚动容器为 var，必须在容器销毁前停掉。 */
@@ -836,34 +825,10 @@ static void toast_show(const char *text)
     ui_toast_show(text);
 }
 
-/* ------------------------------------------------------------------ */
-/* 时间 / 输出 / 增益 文案                                             */
-/* ------------------------------------------------------------------ */
-static const char *filter_short(audio_dac_filter_t filter)
-{
-    switch (filter) {
-    case AUDIO_FILTER_FAST_MIN: return "快/最小相位";
-    case AUDIO_FILTER_FAST_LIN: return "快/线性相位";
-    case AUDIO_FILTER_SLOW_MIN: return "慢/最小相位";
-    case AUDIO_FILTER_SLOW_LIN: return "慢/线性相位";
-    case AUDIO_FILTER_NOS:      return "无过采样";
-    default:                    return "自定义";
-    }
-}
-
 /* 控制中心只展示耳机/线路两种听感出口；历史直通档位并入线路显示。 */
 static const char *output_short_text(uint8_t profile)
 {
     return profile <= 2u ? "耳机" : "线路";
-}
-
-static void sleep_text(char *buf, size_t size)
-{
-    if (sleep_timer_is_active()) {
-        snprintf(buf, size, "%u 分钟", (unsigned)sleep_timer_get_minutes());
-    } else {
-        snprintf(buf, size, "关闭");
-    }
 }
 
 static void clock_hms(const rtc_time_t *t, bool h24, char *buf, size_t size)
@@ -1733,69 +1698,6 @@ static void cycle_sleep_timer(void)
         snprintf(msg, sizeof(msg), "睡眠定时: %u 分钟", (unsigned)mins);
     }
     toast_show(msg);
-}
-
-static bool toggle_time_format(void)
-{
-    bool h24 = !config_store_get_time_24h();
-    config_store_set_time_24h(h24);
-    toast_show(h24 ? "时间格式: 24 小时" : "时间格式: 12 小时");
-    s_cc_last_clock_s = UINT32_MAX;
-    return h24;
-}
-
-static bool toggle_lyrics(void)
-{
-    bool on = !config_store_get_lyrics();
-    config_store_set_lyrics(on);
-    toast_show(on ? "歌词已开启" : "歌词已关闭");
-    return on;
-}
-
-static bool toggle_battery_care(void)
-{
-    bool on = !config_store_get_batt_care();
-    battery_set_health_protection(on);
-    config_store_set_batt_care(on);
-    toast_show(on ? "电池保护已开启" : "电池保护已关闭");
-    s_last_battery_ms = 0;
-    return on;
-}
-
-static void cycle_dac_filter(void)
-{
-    audio_dac_filter_t cur = audio_get_dac_filter();
-    int next = (unsigned)cur < (unsigned)AUDIO_FILTER_MAX
-                   ? ((int)cur + 1) % (int)AUDIO_FILTER_MAX : 0;
-    audio_dac_filter_t nf = (audio_dac_filter_t)next;
-    if (audio_set_dac_filter(nf) != ESP_OK) {
-        toast_show("滤波器切换失败");
-        return;
-    }
-    char msg[64];
-    snprintf(msg, sizeof(msg), "数字滤波 / %s", filter_short(nf));
-    toast_show(msg);
-    s_status_force = true;
-}
-
-static void volume_unlock_apply(void)
-{
-    sleep_timer_fade_cancel();
-    bool unlock = !config_store_get_volume_unlock();
-    if (unlock) {
-        audio_set_volume_level(0);
-        bt_service_note_volume(0);
-        config_store_set_volume_unlock(true, 0);
-    toast_show("音量上限已解除 / 输出已静音");
-    } else {
-        uint8_t cur = config_store_get_volume();
-        config_store_set_volume_unlock(false, cur);
-        if (!audio_bt_profile_active()) {
-            audio_set_volume_level(cur);
-        }
-    toast_show("安全音量上限已恢复");
-    }
-    s_status_force = true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -3348,244 +3250,6 @@ static void lyrics_open(void)
     lyrics_update();
 }
 
-/* ------------------------------------------------------------------ */
-/* 设置九宫格 + 音量限制确认                                           */
-/* ------------------------------------------------------------------ */
-static void settings_refresh_values(void)
-{
-    if (s_page != PAGE_SETTINGS || s_set_val[0] == NULL) {
-        return;
-    }
-    char buf[64];
-    label_set_if_changed(s_set_val[0], "USB / 声卡模式");
-    snprintf(buf, sizeof(buf), "滤波 %s", filter_short(audio_get_dac_filter()));
-    label_set_if_changed(s_set_val[1], buf);
-    label_set_if_changed(s_set_val[2], config_store_get_volume_unlock() ? "已解除" : "受保护");
-    bool bt = bt_service_is_enabled();
-    label_set_if_changed(s_set_val[3], bt ? (bt_service_is_connected() ? "已连接" : "已开启") : "已关闭");
-    label_set_if_changed(s_set_val[4], config_store_get_time_24h() ? "24 小时制" : "12 小时制");
-    label_set_if_changed(s_set_val[5], config_store_get_batt_care() ? "保护中" : "已关闭");
-    label_set_if_changed(s_set_val[6], config_store_get_lyrics() ? "已开启" : "已关闭");
-    sleep_text(buf, sizeof(buf));
-    label_set_if_changed(s_set_val[7], buf);
-    label_set_if_changed(s_set_val[8], "返回播放器");
-}
-
-static void confirm_close(void)
-{
-    if (s_confirm != NULL) {
-        lv_obj_del(s_confirm);
-        s_confirm = NULL;
-    }
-}
-
-static void confirm_cancel_cb(lv_event_t *e)
-{
-    (void)e;
-    confirm_close();
-}
-
-static void confirm_ok_cb(lv_event_t *e)
-{
-    (void)e;
-    confirm_close();
-    volume_unlock_apply();
-    settings_refresh_values();
-}
-
-static void confirm_volume_unlock(void)
-{
-    if (s_confirm != NULL || s_page != PAGE_SETTINGS) {
-        return;
-    }
-    const lv_font_t *f_body = harmonia_font_cjk();
-    s_confirm = lv_obj_create(lv_scr_act());
-    lv_obj_remove_style_all(s_confirm);
-    lv_obj_set_pos(s_confirm, 0, 0);
-    lv_obj_set_size(s_confirm, HW, HH);
-    lv_obj_set_style_bg_color(s_confirm, cc(HC_INK), 0);
-    lv_obj_set_style_bg_opa(s_confirm, LV_OPA_70, 0);
-    lv_obj_add_flag(s_confirm, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(s_confirm, LV_OBJ_FLAG_SCROLLABLE);
-
-    lv_obj_t *box = lv_obj_create(s_confirm);
-    lv_obj_remove_style_all(box);
-    lv_obj_set_pos(box, 60, 135);
-    /* 三行说明（CJK 16，行高 18）与按钮之间留 16px。 */
-    lv_obj_set_size(box, 340, 190);
-    lv_obj_set_style_bg_color(box, cc(HC_PAPER), 0);
-    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(box, cc(HC_INK), 0);
-    lv_obj_set_style_border_width(box, 1, 0);
-    lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
-
-    label_make(box, 20, 16, 300, "警告 / 03", f_body, HC_ORANGE, false, LV_TEXT_ALIGN_LEFT);
-    bool unlocking = !config_store_get_volume_unlock();
-    label_make(box, 20, 40, 300, unlocking ? "解除音量上限?" : "恢复音量上限?", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-    label_make(box, 20, 68, 300,
-               unlocking ? "1. 请先调低音量\n2. 注意听力与设备安全\n重启后仍然生效"
-                         : "安全音量上限已恢复\n输出将受配置上限保护",
-               f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-
-    lv_obj_t *cancel = lv_obj_create(box);
-    lv_obj_remove_style_all(cancel);
-    lv_obj_set_pos(cancel, 20, 138);
-    lv_obj_set_size(cancel, 142, 36);
-    lv_obj_set_style_bg_opa(cancel, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_color(cancel, cc(HC_INK), 0);
-    lv_obj_set_style_border_width(cancel, 1, 0);
-    lv_obj_add_flag(cancel, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(cancel, confirm_cancel_cb, LV_EVENT_CLICKED, NULL);
-    label_make(cancel, 0, 9, 142, "取消", f_body, HC_INK, false, LV_TEXT_ALIGN_CENTER);
-
-    lv_obj_t *ok = lv_obj_create(box);
-    lv_obj_remove_style_all(ok);
-    lv_obj_set_pos(ok, 178, 138);
-    lv_obj_set_size(ok, 142, 36);
-    lv_obj_set_style_bg_color(ok, cc(HC_ORANGE), 0);
-    lv_obj_set_style_bg_opa(ok, LV_OPA_COVER, 0);
-    lv_obj_add_flag(ok, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(ok, confirm_ok_cb, LV_EVENT_CLICKED, NULL);
-    label_make(ok, 0, 9, 142, "确认", f_body, HC_INK, false, LV_TEXT_ALIGN_CENTER);
-}
-
-/* 进入安全飞地前先保存播放现场并关闭 DAC；写入 RTC 后重启，由启动分派进入飞地。 */
-static void vault_enter_cb(lv_event_t *e)
-{
-    (void)e;
-    if (s_page != PAGE_SETTINGS) {
-        return;
-    }
-    confirm_close();
-    player_controller_save_last_position();
-    config_store_flush_pending(true);
-    player_controller_shutdown_audio_for_switch();
-    esp_err_t err = fw_switch_to_inner();
-    if (err != ESP_OK) {
-        audio_recover_after_failed_shutdown();
-        ESP_LOGW(TAG, "request inner world failed: %s", esp_err_to_name(err));
-        toast_show("安全飞地 / 时钟不可用");
-        settings_refresh_values();
-        return;
-    }
-
-    /* 重启期间 AMOLED 保持最后一帧：不删旧层，直接盖上整屏引导画面并立即提交。 */
-    lv_obj_t *cover = lv_obj_create(lv_scr_act());
-    lv_obj_remove_style_all(cover);
-    lv_obj_set_pos(cover, 0, 0);
-    lv_obj_set_size(cover, HW, HH);
-    lv_obj_set_style_bg_color(cover, cc(HC_PAPER), 0);
-    lv_obj_set_style_bg_opa(cover, LV_OPA_COVER, 0);
-    const lv_font_t *f_body = harmonia_font_cjk();
-    const lv_font_t *f_num = harmonia_font_num();
-    label_make(cover, 24, 26, 400, "和声 / 系统切换", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-    hline(cover, 0, 52, HW);
-    label_make(cover, 24, 92, 412, "03", f_num, HC_ORANGE, false, LV_TEXT_ALIGN_LEFT);
-    label_make(cover, 24, 168, 412, "正在进入安全飞地", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-    label_make(cover, 24, 198, 412, "正在保存状态并重启播放器", f_body, HC_MID_GREY, false, LV_TEXT_ALIGN_LEFT);
-    deco_rect(cover, 24, 294, 64, 6, HC_ORANGE, false);
-    label_make(cover, 24, 322, 412, "播放现场已保存 / 正在重启...", f_body, HC_MID_GREY, false, LV_TEXT_ALIGN_LEFT);
-    lv_refr_now(NULL);
-    ESP_LOGI(TAG, "switching to inner world, restarting...");
-    vTaskDelay(pdMS_TO_TICKS(400));
-    esp_restart();
-}
-
-static void vault_confirm_open(void)
-{
-    if (s_confirm != NULL || s_page != PAGE_SETTINGS) {
-        return;
-    }
-    const lv_font_t *f_body = harmonia_font_cjk();
-    s_confirm = lv_obj_create(lv_scr_act());
-    lv_obj_remove_style_all(s_confirm);
-    lv_obj_set_pos(s_confirm, 0, 0);
-    lv_obj_set_size(s_confirm, HW, HH);
-    lv_obj_set_style_bg_color(s_confirm, cc(HC_INK), 0);
-    lv_obj_set_style_bg_opa(s_confirm, LV_OPA_70, 0);
-    lv_obj_add_flag(s_confirm, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(s_confirm, LV_OBJ_FLAG_SCROLLABLE);
-
-    lv_obj_t *box = lv_obj_create(s_confirm);
-    lv_obj_remove_style_all(box);
-    lv_obj_set_pos(box, 60, 135);
-    lv_obj_set_size(box, 340, 190);
-    lv_obj_set_style_bg_color(box, cc(HC_PAPER), 0);
-    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(box, cc(HC_INK), 0);
-    lv_obj_set_style_border_width(box, 1, 0);
-    lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
-
-    label_make(box, 20, 16, 300, "系统 / 01", f_body, HC_ORANGE, false, LV_TEXT_ALIGN_LEFT);
-    label_make(box, 20, 40, 300, "进入安全飞地?", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-    label_make(box, 20, 68, 300,
-               "USB 传歌 / USB 声卡\n将保存播放进度并重启\n播放器音频将停止",
-               f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-
-    lv_obj_t *cancel = lv_obj_create(box);
-    lv_obj_remove_style_all(cancel);
-    lv_obj_set_pos(cancel, 20, 138);
-    lv_obj_set_size(cancel, 142, 36);
-    lv_obj_set_style_bg_opa(cancel, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_color(cancel, cc(HC_INK), 0);
-    lv_obj_set_style_border_width(cancel, 1, 0);
-    lv_obj_add_flag(cancel, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(cancel, confirm_cancel_cb, LV_EVENT_CLICKED, NULL);
-    label_make(cancel, 0, 9, 142, "取消", f_body, HC_INK, false, LV_TEXT_ALIGN_CENTER);
-
-    lv_obj_t *ok = lv_obj_create(box);
-    lv_obj_remove_style_all(ok);
-    lv_obj_set_pos(ok, 178, 138);
-    lv_obj_set_size(ok, 142, 36);
-    lv_obj_set_style_bg_color(ok, cc(HC_ORANGE), 0);
-    lv_obj_set_style_bg_opa(ok, LV_OPA_COVER, 0);
-    lv_obj_add_flag(ok, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(ok, vault_enter_cb, LV_EVENT_CLICKED, NULL);
-    label_make(ok, 0, 9, 142, "重启", f_body, HC_INK, false, LV_TEXT_ALIGN_CENTER);
-}
-
-static void settings_item_cb(lv_event_t *e)
-{
-    int which = (int)(intptr_t)lv_event_get_user_data(e);
-    if (s_page != PAGE_SETTINGS) {
-        return;
-    }
-    switch (which) {
-    case 0:
-        vault_confirm_open();
-        return;
-    case 1:
-        cycle_dac_filter();
-        break;
-    case 2:
-        confirm_volume_unlock();
-        return;
-    case 3:
-        toggle_bluetooth();
-        break;
-    case 4:
-        toggle_time_format();
-        break;
-    case 5:
-        toggle_battery_care();
-        break;
-    case 6:
-        toggle_lyrics();
-        break;
-    case 7:
-        cycle_sleep_timer();
-        break;
-    case 8:
-        overlay_close_to_main();
-        return;
-    default:
-        return;
-    }
-    settings_refresh_values();
-}
-
 static void settings_open(void)
 {
     overlay_destroy_only();
@@ -3894,7 +3558,6 @@ void main_ui_create(void)
     s_page = PAGE_MAIN;
     s_ui_visible = true;
     s_overlay = NULL;
-    s_confirm = NULL;
     s_status_force = true;
     s_last_status_ms = 0;
     s_last_battery_ms = 0;

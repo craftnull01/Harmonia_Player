@@ -22,7 +22,6 @@
 #define POINT_NUM_MAX       (1)
 
 #define DATA_START_REG      (0x00)
-#define CHIP_ID_REG         (0xA7)
 
 static const char *TAG = "CHSC6417";
 
@@ -33,7 +32,6 @@ static esp_err_t del(esp_lcd_touch_handle_t tp);
 static esp_err_t i2c_read_bytes(esp_lcd_touch_handle_t tp, uint16_t reg, uint8_t *data, uint8_t len);
 
 static esp_err_t reset(esp_lcd_touch_handle_t tp);
-static esp_err_t read_id(esp_lcd_touch_handle_t tp);
 
 esp_err_t esp_lcd_touch_new_i2c_chsc6417(const esp_lcd_panel_io_handle_t io, const esp_lcd_touch_config_t *config, esp_lcd_touch_handle_t *tp)
 {
@@ -81,8 +79,6 @@ esp_err_t esp_lcd_touch_new_i2c_chsc6417(const esp_lcd_panel_io_handle_t io, con
     }
     /* Reset controller */
     ESP_GOTO_ON_ERROR(reset(chsc6417), err, TAG, "Reset failed");
-    /* Read product id */
-    // ESP_GOTO_ON_ERROR(read_id(chsc6417), err, TAG, "Read version failed");
     *tp = chsc6417;
 
     ESP_LOGI(TAG, "LCD touch panel create success, version: %d.%d.%d", ESP_LCD_TOUCH_CHSC6417_VER_MAJOR, ESP_LCD_TOUCH_CHSC6417_VER_MINOR,
@@ -112,7 +108,6 @@ static esp_err_t read_data(esp_lcd_touch_handle_t tp)
     data_t point;
     
     uint8_t lvalue[3]={0};
-    // uint8_t gesture_id=0;
     uint16_t x=0;
     uint16_t y=0;
     esp_err_t err = i2c_read_bytes(tp, 0xE0, (uint8_t *)lvalue, sizeof(lvalue));
@@ -129,8 +124,6 @@ static esp_err_t read_data(esp_lcd_touch_handle_t tp)
         x = (uint16_t)((((lvalue[0] & 0x40) >> 6) << 8) | lvalue[1]);
         y = (uint16_t)(((lvalue[0] & 0x80) >> 7) << 8) | lvalue[2];
     }
-    // gesture_id =  lvalue[0];
-
     // ESP_LOGI(TAG, "Touch position: %d,%d,%d", point.num, x, y);
 
     portENTER_CRITICAL(&tp->data.lock);
@@ -145,22 +138,6 @@ static esp_err_t read_data(esp_lcd_touch_handle_t tp)
 
     return ESP_OK;
 }
-
-// void read_touch()
-// {
-//   uint8_t data1[1]={0xE0};
-//   uint8_t lvalue[3];
-
-//   i2c_write(TOUCH_I2C_ADD,TOUCH_I2C_W,data1,1);
-//   delay(1);
-//   i2c_read(TOUCH_I2C_ADD,TOUCH_I2C_R,lvalue,3);
-
-//   point_num = lvalue[0] & 0x03;
-  
-//   x = (uint16_t)((((lvalue[0] & 0x40) >> 6) << 8) | lvalue[1]);
-//   y = (uint16_t)(((lvalue[0] & 0x80) >> 7) << 8) | lvalue[2];
-// }
-
 
 static bool get_xy(esp_lcd_touch_handle_t tp, uint16_t *x, uint16_t *y, uint16_t *strength, uint8_t *point_num, uint8_t max_point_num)
 {
@@ -209,14 +186,6 @@ static esp_err_t reset(esp_lcd_touch_handle_t tp)
         vTaskDelay(pdMS_TO_TICKS(200));
     }
 
-    return ESP_OK;
-}
-
-static esp_err_t read_id(esp_lcd_touch_handle_t tp)
-{
-    uint8_t id;
-    ESP_RETURN_ON_ERROR(i2c_read_bytes(tp, CHIP_ID_REG, &id, 1), TAG, "I2C read failed");
-    ESP_LOGI(TAG, "IC id: %d", id);
     return ESP_OK;
 }
 

@@ -391,23 +391,6 @@ static void slot_unpack(const config_slot_blob_t *b)
     }
 }
 
-/* 把槽位内容复位为"出厂默认 + 无位置记录"（切到空槽位时用） */
-static void slot_apply_defaults(void)
-{
-    s_live.volume            = CONFIG_STORE_VOLUME_DEFAULT;
-    s_live.loop_mode         = CONFIG_STORE_LOOP_DEFAULT;
-    s_live.shuffle           = false;
-    s_live.shuf_pos_valid    = false;
-    s_live.shuf_pos          = 0;
-    s_live.last_valid        = false;
-    s_live.last_global       = 0;
-    s_live.last_pos_s        = 0;
-    s_live.eq_valid          = false;
-    s_live.eq_name[0]        = '\0';
-    memset(&s_live.eq_data, 0, sizeof(s_live.eq_data));
-    s_live.list_name[0]      = '\0';
-}
-
 /* 从 NVS 读槽位 blob 到缓存；返回 true = 有效槽位（含版本校验） */
 static bool slot_cache_load(uint32_t idx)
 {
@@ -659,27 +642,6 @@ static void slot_persist_live_ex(bool commit)
 static void slot_persist_live(void)
 {
     slot_persist_live_ex(true);
-}
-
-/* 载入指定槽位到内存（含"空槽位 → 出厂默认"分支）。
-   调用方负责随后 config_notify()（本函数不改活跃下标）。
-   log_why：日志前缀，用于区分"切槽位时载入新槽位"与其它时机，便于串口排查。 */
-static void slot_load_into_live(uint32_t idx, bool mark_saved, const char *log_why)
-{
-    if (slot_cache_load(idx)) {
-        slot_unpack(&s_slot_cache[idx]);
-        s_slot_active_saved = mark_saved;
-        ESP_LOGI(TAG, "%s: SAVE%u -> live (vol=%u loop=%u shuffle=%d "
-                      "song=%s(%u))",
-                 log_why, (unsigned)(idx + 1u), (unsigned)s_live.volume,
-                 (unsigned)s_live.loop_mode, (int)s_live.shuffle,
-                 s_live.last_valid ? "yes" : "no", (unsigned)s_live.last_global);
-    } else {
-        slot_apply_defaults();
-        s_slot_active_saved = false;   /* 空槽位：仍处于兼容态（写旧全局键） */
-        ESP_LOGI(TAG, "%s: SAVE%u empty -> defaults", log_why,
-                 (unsigned)(idx + 1u));
-    }
 }
 
 /* ------------------------------------------------------------------ */

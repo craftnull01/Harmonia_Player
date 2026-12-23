@@ -18,9 +18,9 @@
 #define QCONF_USB_TRACE 0
 #endif
 
-static const char *TAG = "usbtrace";
-
 #if QCONF_USB_TRACE
+
+static const char *TAG = "usbtrace";
 
 /* 96 条足够覆盖"插入 → 枚举 → 一次播放"的全部关键节点 */
 #define USB_TRACE_N 96

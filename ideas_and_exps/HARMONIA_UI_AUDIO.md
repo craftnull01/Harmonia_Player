@@ -1120,3 +1120,23 @@
   16MiB 完整固件 SHA256
   `1F2DEBDA18038F0B6473E70D60E00C04DFBA716311F28297427C34583501D6C7`，
   打包器 9 项检查全部 `[OK]`，`.sha256` 已同步。
+
+### 5.24 3.1_release 正式版：清理死代码、全量重建与发布（2026-12-23）
+
+- **清理范围**：删除 `main_ui.c` 中已被 Harmonia 设置替代的旧九宫格回调、
+  旧确认层与旧缓存字段；删除 `config_store.c` 未调用的槽位辅助函数、
+  触摸驱动的未使用 ID/手势变量、`usb_trace.c` 未启用的 TAG，以及
+  `lyrics.c` 仅在串口歌词调试编译时才用到的 `fmt_time`。所有在用功能、
+  常量和接线保持不变；`git diff --check` 通过。
+- **版本与重建**：工程版本改为 `3.1_release`。按 README 的 release
+  配置链从空 `build/release` 重建，构建日志无 warning/error；缓存配置里的
+  版本字符串同步更新。随后重新生成 16MiB 完整固件并通过全部 9 项检查，
+  再经 COM3 实机烧录验证启动至 `App started`，无 panic/WDT/assert。
+- **最终产物**：`Harmonia_Player.bin` 3,961,408 B（0x3C7240），SHA256
+  `01C424EAE57E4B14525C96C68A408A7AD5B73C8C6A9345D1142A47BE41ACB0A4`；
+  `Harmonia_Player_release_full.bin` 16MiB，SHA256
+  `72655677F9E1E6C68CE19AB2A295E980A40AE5BF35313A91840296EE0583032F`。
+  两文件作为 GitHub Release `3.1_release` 的发布附件（应用附件名
+  `Harmonia_Player_3.1_release.bin`，本地构建产物仍为
+  `build/release/Harmonia_Player.bin`），说明见仓库根目录
+  `RELEASE_NOTES_3.1_release.md`。

@@ -112,11 +112,9 @@ static esp_err_t read_data(esp_lcd_touch_handle_t tp)
     data_t point;
     
     uint8_t lvalue[15]={0};
-    uint8_t gesture_id=0;
     uint16_t x=0;
     uint16_t y=0;
     ESP_RETURN_ON_ERROR(i2c_read_bytes(tp, DATA_START_REG, (uint8_t *)lvalue, sizeof(lvalue)), TAG, "I2C read failed");
-    gesture_id =  lvalue[1];
 
     point.num  =lvalue[2];
     x = (((uint16_t)(lvalue[3]&0x0f))<<8) | lvalue[4];

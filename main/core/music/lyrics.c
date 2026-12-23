@@ -911,7 +911,9 @@ static void lyrics_unlock(void)
     }
 }
 
+#if CONFIG_LYRICS_SERIAL_LIVE
 static void fmt_time(uint32_t ms, char *buf, size_t n);
+#endif
 
 /* 在 [0,count) 中找最后一个 time <= pos_ms 的条目；-1 = 还没到第一条。
    条目按 time 升序，二分查找 O(log n)；实时打印与后续播放页共用。 */
@@ -1197,6 +1199,7 @@ void lyrics_unload(void)
 /* 串口打印                                                             */
 /* ------------------------------------------------------------------ */
 
+#if CONFIG_LYRICS_SERIAL_LIVE
 static void fmt_time(uint32_t ms, char *buf, size_t n)
 {
     unsigned mm = (unsigned)(ms / 60000u);
@@ -1204,3 +1207,4 @@ static void fmt_time(uint32_t ms, char *buf, size_t n)
     unsigned mmm = (unsigned)(ms % 1000u);
     snprintf(buf, n, "%02u:%02u.%03u", mm, ss, mmm);
 }
+#endif

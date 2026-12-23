@@ -1,5 +1,7 @@
 # Harmonia Player
 
+> 当前正式版本：**3.1_release**（2026-12-23） · [发布说明](RELEASE_NOTES_3.1_release.md)
+
 基于 ESP32-S31 / FakePodNano Pro 的 Harmonia Grid 4.0
 界面与音频优化工程。硬件、分区、字体包和原始播放器模块沿用上游，界面层重写为
 460×460 暖纸底 / 墨黑 / 信号橙的风格，并使用中文界面与四套本地点阵字库。
