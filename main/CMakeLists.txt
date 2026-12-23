@@ -173,7 +173,9 @@ set(MAIN_SRCS_SYNC
     "core/system/usb_msc.c"           # USB 传歌：SD 卡 → USB MSC（TinyUSB）
     "core/system/usb_uac.c"           # USB 声卡：UAC2 48k/24bit 立体声 → DAC
     "core/system/usb_trace.c"         # USB 事件轨迹（RTC 内存，quickconfig USB_TRACE）
+    "core/hardware/audio/harmonia_recorder.c"  # 飞地录音机：PDM 采集、ADPCM WAV 与本地回放
     "ui/inner_world_ui.c"             # 两页骨架：状态栏 + 九宫格 + 模式管理
+    "ui/harmonia_recorder_ui.c"       # 录音机全屏界面：录音/回放/列表
     "ui/inner_world_play.c")          # 第 2 页：DAC 模式的播放界面
 
 # 三个分组合并：二合一后**全部**编进同一份固件（顺序与拆分时代保持一致，

@@ -13,6 +13,7 @@
 #include "core/ui/lvgl_port.h"
 #include "core/utils/power_service.h"
 #include "ui/harmonia_fonts/harmonia_fonts.h"
+#include "ui/harmonia_recorder_ui.h"
 #include "ui/harmonia_settings.h"
 #include "ui/inner_world_play.h"
 #include "ui/toast.h"
@@ -54,6 +55,7 @@ static const char *TAG = "inner_world";
 typedef enum {
     IW_CELL_UAC = 0,     /* USB声卡（UAC2） */
     IW_CELL_USB_MSC,     /* USB存储（TinyUSB MSC） */
+    IW_CELL_RECORDER,    /* 录音机（只能在安全飞地内使用） */
     IW_CELL_RESTART,     /* 顶部返回交互域按钮 */
     IW_CELL_COUNT
 } iw_cell_id_t;
@@ -190,6 +192,8 @@ static const char *iw_mode_name(iw_mode_t mode)
    的 pop-free 掉电序列；最后 audio_shutdown 关耳放/ASP/晶振/I2S。 */
 static void iw_shutdown_before_switch(void)
 {
+    /* 录音和回放共用音频输出，先停止并等待后台任务收尾，再关闭 USB/DAC。 */
+    harmonia_recorder_ui_shutdown();
     if (usb_uac_is_active()) {
         usb_uac_stop();
     }
@@ -708,6 +712,9 @@ static void iw_cell_click_cb(lv_event_t *e)
     case IW_CELL_USB_MSC:
         iw_start_usb_msc();
         break;
+    case IW_CELL_RECORDER:
+        harmonia_recorder_ui_open();
+        break;
     case IW_CELL_RESTART:
     default:
         inner_world_ui_request_restart();
@@ -749,8 +756,10 @@ static void iw_grid_page_create(void)
                     "将本机作为电脑的外置 USB 声卡播放音乐");
     iw_home_row_add(IW_CELL_USB_MSC, 202, LV_SYMBOL_USB, "USB存储",
                     "把存储卡作为 U 盘连接电脑，传输歌曲文件");
+    iw_home_row_add(IW_CELL_RECORDER, 286, LV_SYMBOL_BULLET, "录音机",
+                    "录制语音备忘，支持暂停、回放与管理列表");
 
-    iw_label(s_grid_page, 20, 326, 420,
+    iw_label(s_grid_page, 20, 378, 420,
              "进入工作模式后，需重启才能切换。\n"
              "退出飞地将保存播放进度，并返回日常播放器。\n"
              "低电保护与充电状态由电源管理统一处理。",

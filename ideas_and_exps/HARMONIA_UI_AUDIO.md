@@ -1223,3 +1223,23 @@
 - **文字精简**：删除中央黑盘上方固定 `STANDBY · 01`、底部左侧 `VOL/GAIN`、中间提示及右侧 `BAT/采样率`，不再创建/刷新四个底部标签和旧 `wf_refresh_standby_status()`；中央只保留时间与日期。底图重新生成，不再烘焙旧圈、橙点和大刻度。
 - **验证（临时 LVGL 快照+虚拟触摸探针，验收后源码钩子已移除，`CONFIG_LV_USE_SNAPSHOT` 已恢复关闭）**：锁定黑胶机后两张相隔约23秒的截图 `22:11`、`2026 - 12 - 23`；秒点 `(318,352)→(82,198)` 对应约24秒→47秒沿内环顺时针走，大分点 `(395,165)→(397,171)` 随秒平滑转动，外圈分点直径实测 11px（97 个橙色像素）、内圈秒点 8px（45 个橙色像素）；22 点对应左上 10 点方向大刻度橙色且其余 11 枚为黑。截图确认无顶部/底部文案、时间和日期分别放大到 60px/12px。点击黑胶机后 `style=0 locked=1` 不变；切到标准后点击变 `style=2`，再点击回 `style=1`，均锁定并保持；最后恢复原选择 0 并解锁，探针日志 `@@BF_DONE`。正式 release 移除探针重编、烧录 COM3，串口启动到 `App started`，无 Guru/panic/WDT/assert。
 - **产物**：`build/release/Harmonia_Player.bin` 4,009,936 B（app 分区余约 4%），SHA256 `4C438685580C24EC6BE7B42C7AC46A0D564AF7225D4C1AA64CF5A2B31F87A67F`；16 MiB 完整固件 `dist/Harmonia_Player_release_full.bin`，SHA256 `ba9c477f058a5819c07930d96098d3dfffcbe3436cd1c3db9fed9f65fe546d34`，打包器 9 项检查全部 `[OK]`。`使用说明和注意事项.md` 的待机时钟、锁屏、常见问题和表盘截图已同步更新。
+
+## 飞地录音机（2026-12-23 夜）
+
+用户 m17141 要求在安全飞地的 USB 存储下方增加「录音机」：风格一致、点击进入独立界面；录音保存在 SD 根目录 `record/`（不存在时先创建）；保存成功或失败在底部弹 Toast（与交互域切换设置项的 Toast 一致）。界面按参考效果图和 `G:\录音机.txt` 的暖纸色黑框、橙色强调语言实现。
+
+### 结构与取舍
+
+- **入口与隔离**：`ui/inner_world_ui.c` 的单元格枚举新增 `IW_CELL_RECORDER`（位于 USB 存储下、返回交互域之前），物理行仍为 84px；下方原有三行说明移到 y=378，入口行文案为「录音机 / 录制语音备忘，支持暂停、回放与管理列表」。进入只在该飞地页面内生效，不写 RTC、不重启、不切换世界；`iw_cell_click_cb()` 调到 `harmonia_recorder_ui_open()`。原三行说明仍保留。
+- **存储后端**：`core/hardware/audio/harmonia_recorder.c/.h` 独立管理录音/回放状态与后台任务，不依赖交互域播放器。`record/` 不存在时用 `mkdir` 创建；扫描只接受此固件生成的 `REC_YYYYMMDD_HHMMSS[_n].wav` 且 WAV 头为 16 kHz / 单声道 / 4-bit IMA-ADPCM，最多 64 条，按文件名倒序。文件名取 RTC 本地时间，重名自动加序号。用户已有录音不会被扫描/删除干扰。
+- **采音硬件**：板载 MIC1 是 MSM261D4030HCPM PDM 麦克风，接 GPIO2 DATA / GPIO6 CLK，原理图页确认；与屏/CS43131 的 I2S1 独立。后端用 I2S0 PDM RX：8 个 DMA 描述符、每笔 240 frames，读取右槽（PDM 数据落在 16-bit 槽高 8 位）；软件 14 位样本转 16-bit 后右移 1 做基础增益。此前的诊断增益全为 1，不改变正常录音路径；安静室内样本较小是正常灵敏度表现，不伪造电平。
+- **录音文件与任务**：固定 IMA-ADPCM 单声道 16 kHz，256 B 块/505 样本、每块 4 B 头，WAV 头 60 B；约 480 KB/min。`rec_record_task` 由 `task_create_psram_stack()` 建在 PSRAM 栈（16 KB，优先级 5），使用非递归互斥量保护状态；每次凑块写卡。暂停时实际 `i2s_channel_disable()` 并丢弃残余 PCM，续录前清空 DMA 再启用，避免把暂停期间的话筒数据写入。停止落盘回填 RIFF/data 长度并检查样本数，起始即停止不留下空壳文件；保存事件由 UI 在 LVGL tick 中轮询，成功/失败均 Toast。录音期间通过现有 `power_service_hold_awake()` 防自动息屏；按住返回会先停止、等待任务落盘后再关闭 UI。
+- **回放**：不占用交互域播放器状态。先 `audio_init()`/设置 DAC 音量，再用 `audio_pcm_start(AUDIO_FS_48000)` 打开 CS43131 输出；后台把 ADPCM 解码为 16-bit 单声道，线性插值 3 倍到 48 kHz，再按 `audio_pcm_write()` 的立体声 float 接口送左右声道。读取块与快速拖动由同步边界控制；文件播完在任务里自动收尾（`audio_pcm_stop`、模式回空闲、刷新最新状态），暂停/继续、进度拖动、停止回放均通过同一后端状态机。回到其他模式或退出页面会停止回放并释放资源。
+- **UI**：`ui/harmonia_recorder_ui.c/.h` 在 `lv_layer_top` 自建全屏暖纸页，不修改 `harmonia_settings.c` 的页面状态机。三层块：顶部「录音机 / ENCLAVE RECORDER」+ 返回；主体格式/容量状态条 + 超时与波形/进度；底部左「回放最新/暂停/继续」、中橙色「开始录音/停止保存/停止回放」、右「录音列表」。所有分隔与卡片用暖纸色 `harmonia_color()`、墨色 `harmonia_font_content()` 与 1px 直角边框；大字时长用 Montserrat 风格等宽数字，和参考图一致。列表是覆盖在主界面上的内嵌弹层（最多5行、上/下翻页、每行文件名/时长/大小/删除/点播），录音或回放中删除只提示不动作。按钮、状态条、波形柱、进度条、Toast 均由 LVGL 自绘，无新增位图资源。
+- **字体与缺字符号**：Harmonia 的 Montserrat 数字/拉丁字体不含 `·`、`▶` 等符号，正常状态条用 ASCII ` / ` 作分隔；播放标记用内建 `LV_SYMBOL_PLAY`，避免在有限字体上出现豆腐块。录音图标用主题橙色，与 USB 存储一致；标题与正文沿用全字库，避免中文粗细不一致。
+
+### 验证与交付
+
+- 临时探针只用于 release 调试：`CONFIG_LV_USE_SNAPSHOT=y` + 内嵌 `build/recorder_probe.inc`（无头 LVGL 定序点击 + 帧缓冲 RLE 回传）。交付前全部移除/关闭，`main/idfc_quickconfig.h` 恢复全 0（直接 `idf.py` 构建需要该被 gitignore 的默认头，不能删除）。
+- 真机覆盖：飞地入口在 USB 存储下且三行说明不重叠；首次录音自动建 `record/`，约 17～20 秒录音文件头/大小正常且含非零采集样本；暂停不增加文件大小、续录继续增长；停止回显 `录音已保存`；录中返回自动保存后回飞地并刷新列表；重启后列表与回放仍可用；回放位置前进、暂停保持、继续、拖到 3 秒后位置回跳并继续到自然结束，自动停止后 UI/后端同步回空闲；列表点播、删除成功 Toast、录音中禁止删除 Toast 均验证。另验证了 `record` 不存在时自动创建，以及已有非本固件文件名不会被误删。
+- **最终产物**：`build/release/Harmonia_Player.bin` 4,039,440 B（0x3DA310，app 分区余 154,864 B / 4%），SHA256 `2F85819A6F59BBFDAAE253E1E5E1A8DE19BF85DDE82F18551D39E4D5175070FC`；16 MiB 完整固件 `dist/Harmonia_Player_release_full.bin`，SHA256 `2eb461444cc3fd62ba0688f8d014a9c327d9b87aeb0144a8ccb6cddc3b07ddfb`，打包器 9 项检查全部 `[OK]`。最终 release 无临时快照/探针，烧录 COM3 启动到 `App started`，无 Guru/panic/WDT/assert；交付前已清理 SD 卡 `record/` 中本轮的全部测试录音。
