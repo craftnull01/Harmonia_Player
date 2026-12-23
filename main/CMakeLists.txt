@@ -63,6 +63,8 @@ set(MAIN_SRCS_SHARED
     "core/fonts/font_dseg7_bold_44.c"    # 时钟表盘：秒框数码管字体
     "core/fonts/font_oswald_bold_18.c"   # 时钟表盘：同步率百分比
     "core/fonts/font_oswald_bold_13.c"   # 时钟表盘：顶部电量/电压
+    "core/fonts/standby_fonts/font_standby_time.c"    # 新增黑胶唱机表盘：Montserrat Bold 48px 时间数字
+    "core/fonts/standby_fonts/font_standby_small.c"   # 新增黑胶唱机表盘：Montserrat Medium 12px 状态小字
     "ui/toast.c"
     "ui/confirm_dialog.c"          # 通用确认弹窗 + 全屏加载层（两个运行域共用）
     "ui/status_bar.c"              # 顶部状态栏（播放器 与 安全飞地页共用）
@@ -107,6 +109,7 @@ set(MAIN_SRCS_PLAYER
     "core/image/boot_splash_img.c"     # 开机画面：读 TF 卡 /sdcard/pic/*.jpg（cover_jpeg → RGB565）
     "core/image/default_cover_rgb.c"   # 默认封面：2bit 索引色运行时展开为 RGB565（已启用）
     "ui/watchface_bg.c"                # 时钟表盘三张 460×460 背景（JPEG 压缩，运行时解码）
+    "ui/watchface_standby_bg.c"        # 新增黑胶唱机表盘参考底图（JPEG，运行时解码）
     "core/image/cover_jpeg.c"
     "core/music/song_meta.c"
     "core/music/cover_art.c"

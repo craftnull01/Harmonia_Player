@@ -65,7 +65,8 @@ static const char *TAG = "config_store";
 #define KEY_SOUND_PRESET     "sndpres"      /* 内置音效方案 0~2；0xFF=未选（用 .eq 或无 EQ） */
 #define KEY_UI_THEME         "uitheme"      /* Harmonia 界面主题：0=暖纸，1=夜墨 */
 #define KEY_SHUFFLE_DET      "shufdet"      /* 确定性随机：1=同曲库同起点可复现（默认），0=每会话换盐 */
-#define KEY_CLOCK_STYLE      "clkstyle"     /* 待机表盘：0=标准作战，1=初号机觉醒 */
+#define KEY_CLOCK_STYLE      "clkstyle"     /* 旧版待机表盘：0=标准作战，1=初号机觉醒（只读迁移源） */
+#define KEY_CLOCK_STYLE_V2   "clkstyle2"    /* 待机表盘三档：0=黑胶唱机，1=标准作战，2=初号机觉醒 */
 #define KEY_FW_SHA           "fwsha"        /* 上次启动时的固件 app_elf_sha256（32B） */
 /* ---------- 飞地 DAC 模式（USB 声卡）专用键（2026-11） ----------
    与播放器配置隔离：不随配置槽位切换、不写旧全局键，只有飞地读写。
@@ -198,7 +199,7 @@ static bool     s_batt_care = (CONFIG_STORE_BATT_CARE_DEFAULT != 0);
 /* Harmonia 主题与待机表盘风格：全局键，跨重启保留，不进入配置槽位。 */
 static uint8_t  s_ui_theme = 0;
 static bool     s_shuffle_det = true;
-static bool     s_clock_style = false;
+static uint8_t  s_clock_style = 0;      /* 待机表盘三档；默认 0=新增的黑胶唱机风格 */
 /* DAC 过采样滤波器（全局逻辑档位，键 dacfilter2）：默认 0 = FAST_MIN
    （陡峭/最小相位），对应旧 raw 0x02 与芯片复位默认值。取值见 audio.h 的
    audio_dac_filter_t；本模块只存储，实际切换统一由 audio_set_dac_filter()。 */
@@ -914,11 +915,22 @@ void config_store_init(void)
     } else {
         s_shuffle_det = true;
     }
-    uint8_t clock_style = 0;
-    if (nvs_get_u8(s_nvs, KEY_CLOCK_STYLE, &clock_style) == ESP_OK) {
-        s_clock_style = (clock_style != 0);
+    /* 新表盘插在列表第一项，因此新键 0 代表新风格，旧 0/1 不能直接沿用：
+       优先读 clkstyle2（0~2）；无新键但存在旧 clkstyle 时迁移为
+       0→标准作战(1)、1→初号机觉醒(2)，不让老用户升级后风格跳变。
+       全新设备两个键都不存在时默认 0=黑胶唱机风格。 */
+    uint8_t clock_style2 = 0;
+    if (nvs_get_u8(s_nvs, KEY_CLOCK_STYLE_V2, &clock_style2) == ESP_OK
+        && clock_style2 <= 2u) {
+        s_clock_style = clock_style2;
     } else {
-        s_clock_style = false;
+        uint8_t clock_style = 0;
+        if (nvs_get_u8(s_nvs, KEY_CLOCK_STYLE, &clock_style) == ESP_OK) {
+            s_clock_style = (clock_style != 0) ? 2u : 1u;
+            cfg_write_u8(KEY_CLOCK_STYLE_V2, s_clock_style);
+        } else {
+            s_clock_style = 0;
+        }
     }
     /* 自动重扫：无记录（首次烧录/升级）时默认开启（与旧行为一致：开机查曲库变化） */
     uint8_t auto_rescan = 1;
@@ -1284,7 +1296,7 @@ bool config_store_get_shuffle_deterministic(void)
 
 bool config_store_get_clock_style(void)
 {
-    return s_clock_style;
+    return s_clock_style == 2u;
 }
 
 uint8_t config_store_get_dac_filter(void)
@@ -1734,11 +1746,25 @@ void config_store_set_shuffle_deterministic(bool on)
 
 void config_store_set_clock_style(bool armed)
 {
-    if (armed == s_clock_style) {
+    /* 兼容旧调用：旧接口只有「标准/觉醒」两态，不用于新表盘选择。 */
+    config_store_set_clock_style_v2(armed ? 2u : 1u);
+}
+
+uint8_t config_store_get_clock_style_v2(void)
+{
+    return s_clock_style;
+}
+
+void config_store_set_clock_style_v2(uint8_t style)
+{
+    if (style > 2u) {
+        style = 0;
+    }
+    if (style == s_clock_style) {
         return;
     }
-    s_clock_style = armed;
-    cfg_write_u8(KEY_CLOCK_STYLE, armed ? 1u : 0u);
+    s_clock_style = style;
+    cfg_write_u8(KEY_CLOCK_STYLE_V2, style);
 }
 
 /* DAC 过采样滤波器：只存新逻辑档位（dacfilter2）。硬件切换及调用本接口统一

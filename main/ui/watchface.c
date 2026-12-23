@@ -41,6 +41,8 @@
 #include <string.h>
 
 #include "core/fonts/system_font.h"
+#include "core/hardware/audio/audio.h"
+#include "core/hardware/audio/mp3_player.h"
 #include "core/hardware/battery.h"
 #include "core/hardware/imu.h"
 #include "core/hardware/rtc.h"
@@ -52,6 +54,7 @@
 #include "core/utils/power_service.h"
 #include "core/utils/task_psram.h"
 #include "ui/watchface_bg.h"
+#include "ui/watchface_standby_bg.h"
 
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -67,6 +70,8 @@ LV_FONT_DECLARE(font_dseg7_bold_92);
 LV_FONT_DECLARE(font_dseg7_bold_44);
 LV_FONT_DECLARE(font_oswald_bold_18);
 LV_FONT_DECLARE(font_oswald_bold_13);
+LV_FONT_DECLARE(font_standby_time);
+LV_FONT_DECLARE(font_standby_small);
 
 #define WF_TICK_MS             50u      /* 表盘刷新周期（波形推送节奏） */
 #define WF_LOCK_SCREEN_OFF_US  (15LL * 60 * 1000000LL)  /* 非暂停：显示 15 分钟后熄屏 */
@@ -78,6 +83,10 @@ LV_FONT_DECLARE(font_oswald_bold_13);
 #define WF_BG_W 460
 #define WF_BG_H 460
 #define WF_WAVE_POINTS 60
+/* 新增黑胶唱机表盘：纸张底、墨盘、暖白大时间与深灰小字，来自用户参考图。 */
+#define WF_STB_PAPER       0xE8E6E2u
+#define WF_STB_TIME_COLOR  0xE9E7E3u
+#define WF_STB_SMALL_COLOR 0x716D67u
 /* 与 now_playing.c 的 NP_TITLE_SCALE 保持一致：系统 24px 字体放大 140% */
 #define WF_SONG_TITLE_SCALE 358u
 
@@ -85,6 +94,7 @@ typedef enum {
     WF_MODE_NORMAL = 0,     /* 标准作战态（橙/黄） */
     WF_MODE_EMERGENCY,      /* 低电量警报态（红黑警戒 <20%） */
     WF_MODE_AWAKENING,      /* 初号机觉醒态（紫 + 荧光绿） */
+    WF_MODE_STANDBY,        /* 用户参考图：黑胶唱机 / 黑盘暖纸风 */
     WF_MODE_COUNT
 } wf_mode_t;
 
@@ -217,7 +227,17 @@ static lv_obj_t *s_chart_sync;
 static lv_chart_series_t *s_ser_wave_a;
 static lv_chart_series_t *s_ser_wave_b;
 
-/* 三张底图解码结果（静态描述符，像素缓冲在 PSRAM） */
+/* 新增的黑胶唱机表盘独立覆盖层（仅用纯色 + 字体 + 一张背景，不改旧三套布局）。 */
+static lv_obj_t *s_stb_root;
+static lv_obj_t *s_stb_img_bg;
+static lv_obj_t *s_stb_lbl_time;
+static lv_obj_t *s_stb_lbl_date;
+static lv_obj_t *s_stb_lbl_vol;
+static lv_obj_t *s_stb_lbl_gain;
+static lv_obj_t *s_stb_lbl_batt;
+static lv_obj_t *s_stb_lbl_rate;
+
+/* 四张底图解码结果（静态描述符，像素缓冲在 PSRAM） */
 static lv_image_dsc_t s_bg_dsc[WF_MODE_COUNT];
 static bool s_bg_ready[WF_MODE_COUNT];
 
@@ -233,11 +253,14 @@ static wf_mode_t s_mode = WF_MODE_NORMAL;
 static uint8_t s_hour;
 static uint8_t s_min;
 static uint8_t s_sec;
+static uint16_t s_year;
+static uint8_t s_month;
+static uint8_t s_day;
 static bool s_rtc_ok;
 static bool s_batt_ok;
 static uint8_t s_batt_percent;
 static bool s_batt_external;        /* 插着 USB 或正在充电（显示 EXTERNAL，且不触发低电警报） */
-static bool s_awake_selected;       /* 点击屏幕选中的表盘：false=标准作战，true=初号机觉醒 */
+static uint8_t s_clock_style;       /* 用户选择的表盘：0=黑胶唱机，1=标准作战，2=初号机觉醒 */
 static uint32_t s_tick_count;
 static int64_t s_lock_show_us;
 static bool s_screen_off_requested;
@@ -288,6 +311,75 @@ static void wf_create_mask(lv_obj_t *parent, lv_obj_t **out)
     *out = m;
 }
 
+/* 黑胶唱机表盘的小号数据标签。字号来自 Montserrat Medium 10px，
+   在 460 屏上保持参考图的细字层次；全部挂在独立覆盖层上。 */
+static lv_obj_t *wf_stb_label(lv_obj_t *parent, const lv_font_t *font,
+                              uint32_t color, int x, int y, int w,
+                              lv_text_align_t align, const char *text,
+                              int letter_space)
+{
+    lv_obj_t *lbl = lv_label_create(parent);
+    lv_obj_set_style_text_font(lbl, font, 0);
+    lv_obj_set_style_text_color(lbl, lv_color_hex(color), 0);
+    lv_obj_set_style_text_align(lbl, align, 0);
+    lv_obj_set_style_text_letter_space(lbl, letter_space, 0);
+    lv_obj_set_pos(lbl, x, y);
+    lv_obj_set_width(lbl, w);
+    lv_label_set_text(lbl, text);
+    wf_make_passive(lbl);
+    return lbl;
+}
+
+/* 参考图「黑胶唱机」表盘：不重新布局旧三套 EVA 界面，单独建一层不透明
+   纸面覆盖层盖在上面；旧对象仍在下面按原逻辑刷新，但只有本层可见。 */
+static void wf_create_standby_ui(void)
+{
+    s_stb_root = lv_obj_create(s_root);
+    lv_obj_set_pos(s_stb_root, 0, 0);
+    lv_obj_set_size(s_stb_root, WF_BG_W, WF_BG_H);
+    lv_obj_set_style_bg_color(s_stb_root, lv_color_hex(WF_STB_PAPER), 0);
+    lv_obj_set_style_bg_opa(s_stb_root, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_stb_root, 0, 0);
+    lv_obj_set_style_radius(s_stb_root, 0, 0);
+    lv_obj_set_style_pad_all(s_stb_root, 0, 0);
+    lv_obj_set_style_outline_width(s_stb_root, 0, 0);
+    lv_obj_set_style_shadow_width(s_stb_root, 0, 0);
+    wf_make_passive(s_stb_root);
+
+    s_stb_img_bg = lv_image_create(s_stb_root);
+    lv_obj_set_pos(s_stb_img_bg, 0, 0);
+    lv_obj_set_size(s_stb_img_bg, WF_BG_W, WF_BG_H);
+    lv_obj_set_style_bg_opa(s_stb_img_bg, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_stb_img_bg, 0, 0);
+    lv_obj_set_style_pad_all(s_stb_img_bg, 0, 0);
+    lv_obj_add_flag(s_stb_img_bg, LV_OBJ_FLAG_HIDDEN);
+    wf_make_passive(s_stb_img_bg);
+
+    /* 黑盘内三行：顶部 STAND-BY 固定字在底图中，这里叠动态时间与日期。 */
+    s_stb_lbl_time = wf_stb_label(s_stb_root, &font_standby_time,
+                                  WF_STB_TIME_COLOR, 0, 196, WF_BG_W,
+                                  LV_TEXT_ALIGN_CENTER, "--:--", 0);
+    s_stb_lbl_date = wf_stb_label(s_stb_root, &font_standby_small,
+                                  0x8A8680u, 0, 244, WF_BG_W,
+                                  LV_TEXT_ALIGN_CENTER, "---- - -- - --", 0);
+
+    /* 底部左右两组小字：左为音量/增益，右为电量/当前音频采样率。 */
+    s_stb_lbl_vol = wf_stb_label(s_stb_root, &font_standby_small,
+                                 WF_STB_SMALL_COLOR, 10, 391, 180,
+                                 LV_TEXT_ALIGN_LEFT, "VOL --", 1);
+    s_stb_lbl_gain = wf_stb_label(s_stb_root, &font_standby_small,
+                                  WF_STB_SMALL_COLOR, 10, 407, 180,
+                                  LV_TEXT_ALIGN_LEFT, "GAIN 1.0V", 1);
+    s_stb_lbl_batt = wf_stb_label(s_stb_root, &font_standby_small,
+                                  WF_STB_SMALL_COLOR, 280, 391, 162,
+                                  LV_TEXT_ALIGN_RIGHT, "BAT --%", 1);
+    s_stb_lbl_rate = wf_stb_label(s_stb_root, &font_standby_small,
+                                  WF_STB_SMALL_COLOR, 280, 407, 162,
+                                  LV_TEXT_ALIGN_RIGHT, "--.-KHZ", 1);
+
+    lv_obj_add_flag(s_stb_root, LV_OBJ_FLAG_HIDDEN);
+}
+
 /* ------------------------------------------------------------------ */
 /* 主题应用                                                            */
 /* ------------------------------------------------------------------ */
@@ -295,6 +387,21 @@ static void wf_create_mask(lv_obj_t *parent, lv_obj_t **out)
 /* 切换主题时更新底图、配色、遮罩、字体与各标签几何 */
 static void wf_apply_mode(void)
 {
+    /* 黑胶唱机是独立的整屏覆盖层：不套用旧 EVA 主题的遮罩/坐标表。 */
+    if (s_mode == WF_MODE_STANDBY) {
+        if (s_bg_ready[WF_MODE_STANDBY]) {
+            lv_image_set_src(s_stb_img_bg, &s_bg_dsc[WF_MODE_STANDBY]);
+            lv_obj_remove_flag(s_stb_img_bg, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_stb_img_bg, LV_OBJ_FLAG_HIDDEN);
+        }
+        lv_obj_remove_flag(s_stb_root, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(s_stb_root);
+        lv_obj_invalidate(s_root);
+        return;
+    }
+
+    lv_obj_add_flag(s_stb_root, LV_OBJ_FLAG_HIDDEN);
     const wf_theme_t *t = &s_themes[s_mode];
 
     /* 底图：未解码完成时先隐藏，解码任务完成后会按当前模式补上 */
@@ -380,8 +487,12 @@ static void wf_update_mode(void)
     wf_mode_t want;
     if (s_batt_ok && s_batt_percent < 20 && !s_batt_external) {
         want = WF_MODE_EMERGENCY;
+    } else if (s_clock_style == WATCHFACE_STYLE_STANDBY) {
+        want = WF_MODE_STANDBY;
+    } else if (s_clock_style == WATCHFACE_STYLE_AWAKENING) {
+        want = WF_MODE_AWAKENING;
     } else {
-        want = s_awake_selected ? WF_MODE_AWAKENING : WF_MODE_NORMAL;
+        want = WF_MODE_NORMAL;
     }
     if (want != s_mode) {
         s_mode = want;
@@ -389,8 +500,8 @@ static void wf_update_mode(void)
     }
 }
 
-/* 点击表盘：只在标准作战态与初号机觉醒态之间切换；
-   低电量警报态由电量决定，不参与手动切换 */
+/* 点击表盘：按设置列表顺序循环三套待机时钟（黑胶唱机→标准作战→初号机
+   觉醒）；低电量警报态由电量决定，不参与手动切换。 */
 static void wf_screen_click_cb(lv_event_t *e)
 {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) {
@@ -399,11 +510,12 @@ static void wf_screen_click_cb(lv_event_t *e)
     if (s_batt_ok && s_batt_percent < 20 && !s_batt_external) {
         return;
     }
-    s_awake_selected = !s_awake_selected;
-    config_store_set_clock_style(s_awake_selected);
+    s_clock_style = (uint8_t)((s_clock_style + 1u) % WATCHFACE_STYLE_COUNT);
+    config_store_set_clock_style_v2(s_clock_style);
     wf_update_mode();
     if (s_mode != WF_MODE_EMERGENCY) {
-        ESP_LOGI(TAG, "theme -> %d", (int)s_mode);
+        ESP_LOGI(TAG, "style -> %u (mode %d)", (unsigned)s_clock_style,
+                 (int)s_mode);
     }
 }
 
@@ -434,6 +546,7 @@ static void wf_bg_decode_task(void *arg)
         [WF_MODE_NORMAL] = &watchface_bg_normal,
         [WF_MODE_EMERGENCY] = &watchface_bg_emergency,
         [WF_MODE_AWAKENING] = &watchface_bg_awakening,
+        [WF_MODE_STANDBY] = &watchface_bg_standby,
     };
 
     for (int i = 0; i < WF_MODE_COUNT; i++) {
@@ -445,8 +558,15 @@ static void wf_bg_decode_task(void *arg)
             s_bg_dsc[i] = dsc;
             s_bg_ready[i] = true;
             if ((int)s_mode == i) {
-                lv_image_set_src(s_img_bg, &s_bg_dsc[i]);
-                lv_obj_remove_flag(s_img_bg, LV_OBJ_FLAG_HIDDEN);
+                if (i == WF_MODE_STANDBY) {
+                    if (s_stb_img_bg != NULL) {
+                        lv_image_set_src(s_stb_img_bg, &s_bg_dsc[i]);
+                        lv_obj_remove_flag(s_stb_img_bg, LV_OBJ_FLAG_HIDDEN);
+                    }
+                } else {
+                    lv_image_set_src(s_img_bg, &s_bg_dsc[i]);
+                    lv_obj_remove_flag(s_img_bg, LV_OBJ_FLAG_HIDDEN);
+                }
             }
             lvgl_port_unlock();
             ESP_LOGI(TAG, "background %d decoded", i);
@@ -471,6 +591,9 @@ static void wf_read_rtc(void)
         s_hour = t.hour;
         s_min = t.minute;
         s_sec = t.second;
+        s_year = t.year;
+        s_month = t.month;
+        s_day = t.day;
         s_rtc_ok = true;
     } else {
         s_rtc_ok = false;
@@ -494,6 +617,52 @@ static void wf_refresh_time_labels(void)
         snprintf(buf, sizeof(buf), "--");
     }
     wf_set_label_text_if_changed(s_lbl_time_sec, buf);
+
+    /* 黑胶唱机表盘：大号 HH:MM 与独立日期行，直接复用同一份 RTC 快照。 */
+    if (s_rtc_ok) {
+        snprintf(buf, sizeof(buf), "%02u:%02u", (unsigned)s_hour,
+                 (unsigned)s_min);
+    } else {
+        snprintf(buf, sizeof(buf), "--:--");
+    }
+    wf_set_label_text_if_changed(s_stb_lbl_time, buf);
+    if (s_rtc_ok) {
+        snprintf(buf, sizeof(buf), "%04u - %02u - %02u", (unsigned)s_year,
+                 (unsigned)s_month, (unsigned)s_day);
+    } else {
+        snprintf(buf, sizeof(buf), "---- - -- - --");
+    }
+    wf_set_label_text_if_changed(s_stb_lbl_date, buf);
+}
+
+/* 黑胶唱机表盘底部状态：音量百分比、耳机增益、电量、当前采样率。 */
+static void wf_refresh_standby_status(void)
+{
+    char buf[32];
+    const uint8_t vol = audio_volume_level_to_percent(audio_get_volume_level());
+    snprintf(buf, sizeof(buf), "VOL %u", (unsigned)vol);
+    wf_set_label_text_if_changed(s_stb_lbl_vol, buf);
+
+    uint8_t gain = config_store_get_hp_gain();
+    snprintf(buf, sizeof(buf), "GAIN %s",
+             gain == 0 ? "0.5V" : (gain == 1 ? "1.0V" : "1.73V"));
+    wf_set_label_text_if_changed(s_stb_lbl_gain, buf);
+
+    if (s_batt_ok) {
+        snprintf(buf, sizeof(buf), "BAT %u%%", (unsigned)s_batt_percent);
+    } else {
+        snprintf(buf, sizeof(buf), "BAT --%%");
+    }
+    wf_set_label_text_if_changed(s_stb_lbl_batt, buf);
+
+    const uint32_t rate = mp3_player_get_sample_rate();
+    if (rate != 0) {
+        snprintf(buf, sizeof(buf), "%u.%uKHZ", (unsigned)(rate / 1000u),
+                 (unsigned)((rate % 1000u) / 100u));
+    } else {
+        snprintf(buf, sizeof(buf), "--.-KHZ");
+    }
+    wf_set_label_text_if_changed(s_stb_lbl_rate, buf);
 }
 
 static void wf_refresh_battery(void)
@@ -659,6 +828,7 @@ static void wf_do_lock(void)
     s_mode = WF_MODE_NORMAL;
     wf_apply_mode();
     wf_refresh_battery();       /* 低电量时这里会切到 EMERGENCY */
+    wf_refresh_standby_status();
 
     wf_refresh_music();
 
@@ -721,6 +891,7 @@ static void wf_tick_cb(lv_timer_t *timer)
     }
     if (s_tick_count % WF_BATT_REFRESH_TICKS == 0) {
         wf_refresh_battery();
+        wf_refresh_standby_status();
     }
     if (s_tick_count % WF_MUSIC_REFRESH_TICKS == 0) {
         wf_refresh_music();
@@ -754,7 +925,10 @@ void watchface_create(void)
     }
     s_created = true;
     /* 待机表盘风格由全局配置恢复；低电紧急态仍由 wf_update_mode 优先覆盖。 */
-    s_awake_selected = config_store_get_clock_style();
+    s_clock_style = config_store_get_clock_style_v2();
+    if (s_clock_style >= WATCHFACE_STYLE_COUNT) {
+        s_clock_style = WATCHFACE_STYLE_STANDBY;
+    }
 
     /* 覆盖层：铺满 460×460 的纯黑不透明层，挂在当前活动屏幕上最上层；
        进入锁屏时还会 move_foreground（懒加载的设置菜单可能更晚创建）。 */
@@ -879,6 +1053,8 @@ void watchface_create(void)
     lv_obj_move_foreground(s_lbl_song_title);
     lv_obj_move_foreground(s_lbl_song_tag);
 
+    /* 新增黑胶唱机表盘置于最上层；默认隐藏，切到该风格时显示。 */
+    wf_create_standby_ui();
     wf_apply_mode();
 
     /* 隐藏状态下定时器也要跑（处理跨任务请求）；只有 s_locked 时才刷新数据 */
@@ -916,12 +1092,26 @@ bool watchface_is_locked(void)
 
 bool watchface_get_awake_style(void)
 {
-    return s_awake_selected;
+    return s_clock_style == WATCHFACE_STYLE_AWAKENING;
 }
 
 void watchface_set_awake_style(bool awakening)
 {
-    s_awake_selected = awakening;
-    config_store_set_clock_style(awakening);
+    watchface_set_style(awakening ? WATCHFACE_STYLE_AWAKENING
+                                  : WATCHFACE_STYLE_NORMAL);
+}
+
+uint8_t watchface_get_style(void)
+{
+    return s_clock_style;
+}
+
+void watchface_set_style(uint8_t style)
+{
+    if (style >= WATCHFACE_STYLE_COUNT) {
+        style = WATCHFACE_STYLE_STANDBY;
+    }
+    s_clock_style = style;
+    config_store_set_clock_style_v2(style);
     wf_update_mode();
 }

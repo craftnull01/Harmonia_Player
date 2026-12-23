@@ -113,7 +113,7 @@ static const hs_palette_t k_palettes[] = {
 };
 static const char *const k_theme_names[] = { "暖纸", "夜墨" };
 #define HS_THEME_COUNT ((int)(sizeof(k_theme_names) / sizeof(k_theme_names[0])))
-static const char *const k_clock_names[] = { "标准作战", "初号机觉醒" };
+static const char *const k_clock_names[] = { "黑胶唱机", "标准作战", "初号机觉醒" };
 #define HS_CLOCK_COUNT ((int)(sizeof(k_clock_names) / sizeof(k_clock_names[0])))
 #define HS_BT_SCAN_MAX 16
 #define HS_BT_SCAN_PENDING_MS 700u
@@ -887,7 +887,7 @@ static int hs_list_current(hs_list_kind_t kind)
         return deg == 0u ? 0 : -1;
     }
     case HS_LIST_THEME: return (int)s_theme_idx;
-    case HS_LIST_CLOCK: return watchface_get_awake_style() ? 1 : 0;
+    case HS_LIST_CLOCK: return (int)watchface_get_style();
     case HS_LIST_TIME_FORMAT: return config_store_get_time_24h() ? 0 : 1;
     default: return -1;
     }
@@ -947,8 +947,8 @@ static void hs_list_apply(hs_list_kind_t kind, int idx)
         break;
     }
     case HS_LIST_CLOCK:
-        config_store_set_clock_style(idx != 0);
-        watchface_set_awake_style(idx != 0);
+        config_store_set_clock_style_v2((uint8_t)idx);
+        watchface_set_style((uint8_t)idx);
         ui_toast_show(k_clock_names[idx]);
         break;
     case HS_LIST_TIME_FORMAT: {
@@ -1387,8 +1387,9 @@ static void hs_build_theme(void)
 {
     hs_header("主题·时钟", "THEME / CLOCK");
     hs_row_text(88, 54, "切换主题", k_theme_names[s_theme_idx], ACT_THEME_SELECT);
-    bool awake = watchface_get_awake_style();
-    hs_row_text(142, 54, "待机时钟风格", awake ? k_clock_names[1] : k_clock_names[0],
+    uint8_t clock_style = watchface_get_style();
+    if (clock_style >= WATCHFACE_STYLE_COUNT) clock_style = WATCHFACE_STYLE_STANDBY;
+    hs_row_text(142, 54, "待机时钟风格", k_clock_names[clock_style],
                 ACT_CLOCK_SELECT);
 }
 
@@ -1783,8 +1784,8 @@ static void hs_action_cb(lv_event_t *e)
     }
     if (action >= ACT_CLOCK_ITEM && action < ACT_CLOCK_ITEM + HS_CLOCK_COUNT) {
         int idx = (int)(action - ACT_CLOCK_ITEM);
-        config_store_set_clock_style(idx != 0);
-        watchface_set_awake_style(idx != 0);
+        config_store_set_clock_style_v2((uint8_t)idx);
+        watchface_set_style((uint8_t)idx);
         hs_modal_close();
         hs_rebuild();
         ui_toast_show(k_clock_names[idx]);
