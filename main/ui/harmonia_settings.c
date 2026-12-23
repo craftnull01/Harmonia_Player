@@ -1456,7 +1456,7 @@ static lv_obj_t *hs_time_row(int y, const char *name, int action, lv_obj_t **val
 static void hs_build_time(void)
 {
     hs_header("日期时间", "DATE / TIME");
-    hs_time_row(88, "设置日期", ACT_TIME_DATE, &s_time_date_text);
+    hs_time_row(88, "日期设置", ACT_TIME_DATE, &s_time_date_text);
     hs_time_row(142, "时间设置", ACT_TIME_TIME, &s_time_clock_text);
     hs_time_row(196, "时区设置", ACT_TIME_TZ, &s_time_tz_text);
     hs_time_row(250, "时间格式", ACT_TIME_FORMAT, &s_time_fmt_text);

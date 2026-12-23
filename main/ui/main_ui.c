@@ -99,12 +99,12 @@ static const char *TAG = "harmonia_ui";
 #define ROW_H          53
 #define LIB_ROWS       9
 /*
- * 曲库正文统一使用 24px NPF 全字库；放大到原 16px 正文的 180%：
- * 24 * 307 / 256 ≈ 28.8px。transform 不参与 LVGL 排版，因此给标题一个
- * 按缩放反算的逻辑宽度（216px × 307/256 ≈ 259px），让省略号和滚动
- * 判定按放大后的实际可见宽度工作。
+ * 曲库正文统一使用 24px NPF 全字库。上一版放大到 28.8px，本轮按要求再
+ * 缩小 30%：24 * 215 / 256 ≈ 20.2px。transform 不参与 LVGL 排版，因此
+ * 给标题一个按缩放反算的逻辑宽度（310px × 215/256 ≈ 260px），让省略号
+ * 和滚动判定仍按实际可见宽度工作。
  */
-#define LIB_TITLE_FONT_ZOOM    307
+#define LIB_TITLE_FONT_ZOOM    215
 #define LIB_TITLE_VISIBLE_W    260
 #define LIB_TITLE_LAYOUT_W     ((LIB_TITLE_VISIBLE_W * 256) / LIB_TITLE_FONT_ZOOM)
 #define LIB_TITLE_Y            7
@@ -208,6 +208,8 @@ typedef enum {
 static lv_obj_t *s_main;
 static lv_obj_t *s_canvas;
 static lv_timer_t *s_tick_timer;
+/* 跟手拖动单独用高频定时器采样；主定时器仍保持 33ms，避免空载时抬高 UI 轮询开销。 */
+static lv_timer_t *s_sheet_drag_timer;
 static uint16_t *s_canvas_buf;
 static uint16_t *s_static_buf;
 static bool s_ui_visible = true;
@@ -312,6 +314,10 @@ static lv_obj_t *s_lib_row_tag[LIB_ROWS];
 static int8_t s_lib_row_kind[LIB_ROWS]; /* 0=目录, 1=歌曲 */
 static uint32_t s_lib_row_idx[LIB_ROWS];
 static uint8_t s_lib_tab_idx;
+/* “文件夹”进入的“全部曲目”只显示所选目录；再次点“全部曲目”恢复全库。 */
+static bool s_lib_folder_active;
+static uint32_t s_lib_folder_song_start;
+static uint32_t s_lib_folder_song_count;
 static uint32_t s_lib_first = UINT32_MAX;
 static bool s_lib_updating;
 static lv_obj_t *s_lib_scroll_track;
@@ -341,6 +347,11 @@ static bool s_lib_scroll_dragging;
 /* 参考稿要求同一句的中英文仅隔 2px，相邻两句之间留 18px 呼吸感。 */
 #define LYR_ITEM_GAP 18
 #define LYR_WRAP_LINE_SPACE 2
+/* 手动浏览按约一行（居中行高 + 句间距）为一个刻度；松手后仍会保留拖动余量。 */
+#define LYR_MANUAL_STEP 50
+#define LYR_MANUAL_SLOP 4
+/* 播放中停手后稍候自动回到当前行；暂停时停在浏览位置，恢复播放后才重新计时。 */
+#define LYR_RESUME_DELAY_MS 1500u
 /* 歌词解析上限为每条原始行 2048 字节；合并双行再留 3 字节分隔符和结尾 NUL。 */
 #define LYR_TEXT_BUF_CAP (LYRICS_LINE_MAX_BYTES * 2 + 4)
 static lv_obj_t *s_lyr_row[LYR_ROWS];
@@ -355,6 +366,17 @@ static int32_t s_lyr_last_idx = -999;
 static int32_t s_lyr_last_state = -999;
 static int32_t s_lyr_window_start = -1;
 static uint32_t s_lyr_window_count;
+/* 当前窗口的几何中心行（自动跟随或手动浏览），用于安全地判断能否复用窗口做滑动。 */
+static int32_t s_lyr_window_center = -1;
+static int32_t s_lyr_target_y;
+static bool s_lyr_manual_active;
+static int32_t s_lyr_manual_start_y;
+static int32_t s_lyr_manual_start_idx = -1;
+static int32_t s_lyr_manual_view_idx = -1;
+static bool s_lyr_touch_tracking;
+static bool s_lyr_touch_dragging;
+static lv_point_t s_lyr_touch_start;
+static uint32_t s_lyr_resume_at_ms;
 
 /* 设置九宫格 */
 static lv_obj_t *s_set_val[9];
@@ -543,6 +565,15 @@ static void overlay_clear_refs(void)
     s_lyr_tick_r = NULL;
     s_lyr_window_start = -1;
     s_lyr_window_count = 0;
+    s_lyr_window_center = -1;
+    s_lyr_target_y = 0;
+    s_lyr_manual_active = false;
+    s_lyr_manual_start_y = 0;
+    s_lyr_manual_start_idx = -1;
+    s_lyr_manual_view_idx = -1;
+    s_lyr_touch_tracking = false;
+    s_lyr_touch_dragging = false;
+    s_lyr_resume_at_ms = 0;
     for (int i = 0; i < 9; ++i) {
         s_set_val[i] = NULL;
     }
@@ -553,6 +584,9 @@ static void lyrics_scroll_anim_exec(void *var, int32_t v);
 
 static void overlay_destroy_only(void)
 {
+    if (s_sheet_drag_timer != NULL) {
+        lv_timer_pause(s_sheet_drag_timer);
+    }
     harmonia_settings_cleanup();
     /* 先让在途封面解码失效并断开图像控件引用，再删覆盖层；已解码的缓存保留，
      * 避免关闭/重新打开时反复解码同一张封面。 */
@@ -725,6 +759,9 @@ static void sheet_drag_finish(void)
     if (!s_sheet_dragging) {
         return;
     }
+    if (s_sheet_drag_timer != NULL) {
+        lv_timer_pause(s_sheet_drag_timer);
+    }
     sheet_kind_t kind = s_sheet_drag_kind;
     int progress = s_sheet_progress;
     bool from_main = s_sheet_from_main;
@@ -772,6 +809,21 @@ static void sheet_drag_update(int x, int y)
         return;
     }
     sheet_apply_progress(s_sheet_drag_kind, progress);
+}
+
+/* 约 125Hz 读取当前触点；跟手绘制仍由 LVGL 的 16ms 刷新节拍合并，不额外刷屏。 */
+static void sheet_drag_poll_cb(lv_timer_t *timer)
+{
+    (void)timer;
+    if (!s_sheet_dragging || s_sheet_indev == NULL) {
+        return;
+    }
+    lv_point_t pt;
+    lv_indev_get_point(s_sheet_indev, &pt);
+    sheet_drag_update(pt.x, pt.y);
+    if (lv_indev_get_state(s_sheet_indev) == LV_INDEV_STATE_RELEASED) {
+        sheet_drag_finish();
+    }
 }
 
 /* 主界面与设置统一走全局 Toast：黑底白字、小圆角，固定两秒后渐隐。 */
@@ -2091,13 +2143,14 @@ static void control_open(void)
     for (int i = 0; i < 3; ++i) {
         label_make(s_overlay, px[i] + 10, 99, pw[i] - 20, k_param_head[i], f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
         /*
-         * 第二行是当前参数值，放大到标题的 220%（16px → 35.2px）。
-         * LVGL 的 transform 不参与排版，所以控件宽度按 1/2.2 预留：
-         * 4 个汉字刚好能完整显示，更长的蓝牙设备名自动横向滚动。
+         * 第二行是当前参数值。较上一版（zoom 563，约 35.2px）缩小 15%：
+         * 563 * 0.85 ≈ 478，即 16 * 478 / 256 ≈ 29.9px。transform 不参与
+         * 排版，所以控件宽度仍按逻辑像素预留：4 个汉字刚好能完整显示，
+         * 更长的蓝牙设备名自动横向滚动。
          */
         s_cc_param_val[i] = label_make(s_overlay, px[i] + 10, 126, 64, "---", f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
         lv_label_set_long_mode(s_cc_param_val[i], LV_LABEL_LONG_SCROLL_CIRCULAR);
-        lv_obj_set_style_transform_zoom(s_cc_param_val[i], 563, 0);
+        lv_obj_set_style_transform_zoom(s_cc_param_val[i], 478, 0);
         lv_obj_set_style_transform_pivot_x(s_cc_param_val[i], 0, 0);
         lv_obj_set_style_transform_pivot_y(s_cc_param_val[i], 0, 0);
         hit_area(s_overlay, px[i], 92, pw[i], 84, cc_param_cb, (void *)(intptr_t)i);
@@ -2120,8 +2173,10 @@ static void control_open(void)
     hline(s_overlay, 0, 346, HW);
 
     /*
-     * 底部 4 个入口：顶栏由 152px 缩到 114px，标题放大到 32px 并水平居中，
-     * 睡眠/输出的第二行也用 32px，四列共用的 y 保证纵向对齐。
+     * 底部 4 个入口：四列等宽 115px，标题统一放大到 32px，共用同一 y 与
+     * 缩放中心，确保“设置”与睡眠、输出、时钟在同一条水平中心线上。
+     * 睡眠/输出状态较上一版（zoom 512，32px）缩小 40%：16 * 307 / 256
+     * ≈ 19.2px；同时下移到 402，和 351 起的标题留出呼吸空间。
      */
     static const char *const k_tile_name[4] = {"设置", "睡眠", "输出", "时钟"};
     for (int i = 0; i < 4; ++i) {
@@ -2134,8 +2189,8 @@ static void control_open(void)
         lv_obj_set_style_transform_pivot_x(title, 57, 0);
         lv_obj_set_style_transform_pivot_y(title, 0, 0);
         if (i == 1 || i == 2) {
-            s_cc_val[i] = label_make(s_overlay, x, 394, 115, "---", f_body, HC_INK, false, LV_TEXT_ALIGN_CENTER);
-            lv_obj_set_style_transform_zoom(s_cc_val[i], 512, 0);
+            s_cc_val[i] = label_make(s_overlay, x, 402, 115, "---", f_body, HC_INK, false, LV_TEXT_ALIGN_CENTER);
+            lv_obj_set_style_transform_zoom(s_cc_val[i], 307, 0);
             lv_obj_set_style_transform_pivot_x(s_cc_val[i], 57, 0);
             lv_obj_set_style_transform_pivot_y(s_cc_val[i], 0, 0);
         }
@@ -2156,6 +2211,13 @@ static bool lib_view_bounds(uint32_t *start, uint32_t *count)
     *count = 0;
     if (s_lib_tab_idx == 0) {
         *count = dirs;
+        return *count > 0;
+    }
+    if (s_lib_folder_active) {
+        /* 目录起点来自本次打开的播放列表；夹紧一次，防止曲库刷新瞬间越界。 */
+        *start = s_lib_folder_song_start < songs ? s_lib_folder_song_start : songs;
+        uint32_t left = songs - *start;
+        *count = s_lib_folder_song_count < left ? s_lib_folder_song_count : left;
         return *count > 0;
     }
     *count = songs;
@@ -2612,15 +2674,20 @@ static void lib_row_cb(lv_event_t *e)
         return;
     }
     if (s_lib_row_kind[slot] == 0) {
-        uint32_t target = 0;
+        uint32_t start = 0;
+        uint32_t count = 0;
         const playlist_dir_entry_t *de = playlist_dir_at(s_lib_row_idx[slot]);
         if (de != NULL) {
-            target = de->song_start;
+            start = de->song_start;
+            count = de->song_count;
         }
+        s_lib_folder_active = (de != NULL);
+        s_lib_folder_song_start = start;
+        s_lib_folder_song_count = count;
         s_lib_tab_idx = 1;
         lib_tab_style();
+        /* 新视图从目录内第一首开始；行号与播放索引仍是全库 gi，方便定位。 */
         lib_refresh_rows(true);
-        lib_scroll_to_local(target);
     } else if (s_lib_row_kind[slot] == 1) {
         uint32_t gi = s_lib_row_idx[slot];
         sheet_close_animated();
@@ -2636,6 +2703,9 @@ static void lib_tab_cb(lv_event_t *e)
         return;
     }
     s_lib_tab_idx = tab;
+    /* 点击页签视为显式切换范围：特别是按“全部曲目”可退出目录筛选。 */
+    s_lib_folder_active = false;
+    s_lib_folder_song_count = 0;
     lib_tab_style();
     lib_refresh_rows(true);
 }
@@ -2646,6 +2716,8 @@ static void library_open(void)
     s_page = PAGE_LIBRARY;
     /* 默认直接看全库；文件夹页签仍可切换并按名称查看目录。 */
     s_lib_tab_idx = 1;
+    s_lib_folder_active = false;
+    s_lib_folder_song_count = 0;
     s_lib_first = UINT32_MAX;
     s_lib_scroll_max = 0;
     s_lib_thumb_h = 0;
@@ -2729,8 +2801,8 @@ static void library_open(void)
         lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_event_cb(row, lib_row_cb, LV_EVENT_CLICKED, (void *)(intptr_t)slot);
         s_lib_row_num[slot] = label_make(row, 6, 17, 26, "01", f_mono, HC_MUTED, false, LV_TEXT_ALIGN_LEFT);
-        /* 歌曲名/目录名统一 NPF 24px 后放大到 28.8px；逻辑宽度按缩放反算，
-         * 可见范围仍是 x=36..295，右侧保留 8px 间隙给类型/箭头列。 */
+        /* 歌曲名/目录名统一 NPF 24px，本轮视觉字号约 20.2px；逻辑宽度
+         * 按缩放反算，可见范围仍是 x=36..295，右侧保留间隙给类型/箭头列。 */
         s_lib_row_title[slot] = label_make(row, 36, LIB_TITLE_Y, LIB_TITLE_LAYOUT_W, "",
                                             f_title, HC_INK, true, LV_TEXT_ALIGN_LEFT);
         /* 省略号模式必须先固定单行高度；自动高度永远不会判定为纵向溢出，
@@ -2915,6 +2987,11 @@ static void lyrics_show_message(const char *msg)
     }
     s_lyr_window_start = -1;
     s_lyr_window_count = 0u;
+    s_lyr_window_center = -1;
+    s_lyr_manual_active = false;
+    s_lyr_touch_tracking = false;
+    s_lyr_touch_dragging = false;
+    s_lyr_resume_at_ms = 0;
 }
 
 /*
@@ -3005,6 +3082,7 @@ static void lyrics_render_window(const lyrics_t *lyr, int32_t cur, bool animate)
     int32_t total_h = cursor > LYR_ITEM_GAP ? cursor - LYR_ITEM_GAP : LYR_VIEW_H;
     lv_obj_set_height(s_lyr_scroll, total_h);
     int32_t target_y = LYR_CENTER_Y - cur_center;
+    s_lyr_target_y = target_y;
     lv_obj_remove_flag(s_lyr_scroll, LV_OBJ_FLAG_HIDDEN);
     if (s_lyr_message != NULL) {
         lv_obj_add_flag(s_lyr_message, LV_OBJ_FLAG_HIDDEN);
@@ -3021,10 +3099,10 @@ static void lyrics_render_window(const lyrics_t *lyr, int32_t cur, bool animate)
     lv_obj_set_y(s_lyr_scroll, target_y);
     int32_t old_first = s_lyr_window_start;
     int32_t old_count = (int32_t)s_lyr_window_count;
-    int32_t old_cur = s_lyr_last_idx;
+    int32_t old_center = s_lyr_window_center;
     bool can_slide = animate && old_first >= 0 && old_count > 0 &&
-                     old_cur >= 0 && cur >= old_first && cur < old_first + old_count &&
-                     cur != old_cur;
+                     old_center >= 0 && cur >= old_first && cur < old_first + old_count &&
+                     cur != old_center;
     if (can_slide) {
         if (from_y != target_y) {
             lv_obj_set_y(s_lyr_scroll, from_y);
@@ -3040,6 +3118,94 @@ static void lyrics_render_window(const lyrics_t *lyr, int32_t cur, bool animate)
     }
     s_lyr_window_start = first;
     s_lyr_window_count = (uint32_t)(count < LYR_ROWS ? count : LYR_ROWS);
+    s_lyr_window_center = cur;
+}
+
+/*
+ * 手动歌词滚动只复用现有 11 行窗口：每拖过约一行高度就把“视觉中心”换到下一条，
+ * 再叠加不足一行的余量。这样不需要为整首歌词常驻成百上千个 LVGL 标签，既能
+ * 一直滑到首尾，也保持音频任务和 UI 绘制的内存预算不变。
+ */
+static void lyrics_manual_begin(void)
+{
+    s_lyr_touch_dragging = false;
+    if (s_page != PAGE_LYRICS || s_overlay == NULL || s_lyr_scroll == NULL ||
+        s_lyr_window_start < 0 || s_lyr_window_count == 0u || s_lyr_window_center < 0) {
+        return;
+    }
+    uint32_t gen = lyrics_view_lock();
+    const lyrics_t *lyr = lyrics_get_current();
+    if (lyr == NULL || lyr->count == 0u || gen != s_lyr_last_gen) {
+        lyrics_view_unlock();
+        return;
+    }
+    int32_t center = s_lyr_window_center;
+    if (center < 0) {
+        center = 0;
+    } else if ((uint32_t)center >= lyr->count) {
+        center = (int32_t)lyr->count - 1;
+    }
+    s_lyr_manual_active = true;
+    s_lyr_manual_start_idx = center;
+    s_lyr_manual_view_idx = center;
+    s_lyr_manual_start_y = s_lyr_touch_start.y;
+    s_lyr_resume_at_ms = 0;
+    s_lyr_touch_dragging = true;
+    lv_anim_delete(s_lyr_scroll, lyrics_scroll_anim_exec);
+    lyrics_view_unlock();
+}
+
+static void lyrics_manual_drag_update(int32_t y)
+{
+    if (!s_lyr_manual_active || !s_lyr_touch_dragging || s_lyr_scroll == NULL) {
+        return;
+    }
+    uint32_t gen = lyrics_view_lock();
+    const lyrics_t *lyr = lyrics_get_current();
+    if (lyr == NULL || lyr->count == 0u || gen != s_lyr_last_gen) {
+        lyrics_view_unlock();
+        return;
+    }
+    int32_t count = (int32_t)lyr->count;
+    int32_t delta = y - s_lyr_manual_start_y;
+    int32_t steps = delta / LYR_MANUAL_STEP;
+    int32_t raw_target = s_lyr_manual_start_idx + steps;
+    int32_t target = raw_target;
+    if (target < 0) {
+        target = 0;
+    } else if (target >= count) {
+        target = count - 1;
+    }
+    int32_t used_steps = target - s_lyr_manual_start_idx;
+    int32_t residual = delta - used_steps * LYR_MANUAL_STEP;
+    if (raw_target != target) {
+        /* 到顶/到底后只保留少量回弹余量，继续拖动不会把整块歌词拉出视口。 */
+        if (residual < -30) {
+            residual = -30;
+        } else if (residual > 30) {
+            residual = 30;
+        }
+    }
+    if (target != s_lyr_manual_view_idx) {
+        lyrics_render_window(lyr, target, false);
+        s_lyr_manual_view_idx = target;
+    }
+    lv_obj_set_y(s_lyr_scroll, s_lyr_target_y + residual);
+    lyrics_view_unlock();
+}
+
+static void lyrics_manual_touch_end(void)
+{
+    bool was_dragging = s_lyr_touch_dragging;
+    s_lyr_touch_tracking = false;
+    s_lyr_touch_dragging = false;
+    if (!was_dragging || !s_lyr_manual_active) {
+        return;
+    }
+    /* 播放中从松手开始计时；暂停/停止时保持 0，直到重新播放才启动自动归位。 */
+    s_lyr_resume_at_ms = (mp3_player_get_state() == MP3_STATE_PLAYING)
+                             ? lv_tick_get() + LYR_RESUME_DELAY_MS
+                             : 0u;
 }
 
 static void lyrics_update(void)
@@ -3056,18 +3222,48 @@ static void lyrics_update(void)
     bool ok = (state == LYRICS_STATE_OK && lyr != NULL && lyr->count > 0u && config_store_get_lyrics());
     if (ok) {
         int32_t cur = lyrics_find_at(lyr, pos_ms);
-        if (gen != s_lyr_last_gen || cur != s_lyr_last_idx || s_lyr_last_state != (int32_t)state) {
+        bool force_follow = false;
+        if (s_lyr_manual_active) {
+            if (gen != s_lyr_last_gen || state != (lyrics_state_t)s_lyr_last_state) {
+                /* 换歌或歌词状态变化时，旧的手动浏览位置没有意义，立即回到新歌词。 */
+                s_lyr_manual_active = false;
+                s_lyr_resume_at_ms = 0;
+            } else {
+                /* 手动查看时仍记录真实播放行；播放推进不应该把视图抢回去。 */
+                s_lyr_last_idx = cur;
+                if (mp3_player_get_state() == MP3_STATE_PLAYING && !s_lyr_touch_dragging) {
+                    uint32_t now = lv_tick_get();
+                    if (s_lyr_resume_at_ms == 0u) {
+                        s_lyr_resume_at_ms = now + LYR_RESUME_DELAY_MS;
+                    } else if ((int32_t)(now - s_lyr_resume_at_ms) >= 0) {
+                        s_lyr_manual_active = false;
+                        s_lyr_resume_at_ms = 0;
+                        force_follow = true;
+                    }
+                } else {
+                    /* 手指仍按在屏幕上，或已暂停：不启动自动恢复计时。 */
+                    s_lyr_resume_at_ms = 0;
+                }
+            }
+        }
+        if (!s_lyr_manual_active &&
+            (gen != s_lyr_last_gen || cur != s_lyr_last_idx ||
+             s_lyr_last_state != (int32_t)state || force_follow)) {
             bool same_song = (gen == s_lyr_last_gen && s_lyr_last_state == (int32_t)state);
             int32_t show_cur = cur < 0 ? 0 : cur;
             if ((uint32_t)show_cur >= lyr->count) {
                 show_cur = (int32_t)lyr->count - 1;
             }
-            lyrics_render_window(lyr, show_cur, same_song);
+            lyrics_render_window(lyr, show_cur, same_song || force_follow);
             s_lyr_last_gen = gen;
             s_lyr_last_idx = cur;
             s_lyr_last_state = (int32_t)state;
         }
     } else if (gen != s_lyr_last_gen || s_lyr_last_state != (int32_t)state || s_lyr_last_idx != -1) {
+        s_lyr_manual_active = false;
+        s_lyr_resume_at_ms = 0;
+        s_lyr_touch_tracking = false;
+        s_lyr_touch_dragging = false;
         const char *msg;
         if (!config_store_get_lyrics()) {
             msg = "歌词已关闭";
@@ -3095,6 +3291,11 @@ static void lyrics_open(void)
     s_lyr_last_state = -999;
     s_lyr_window_start = -1;
     s_lyr_window_count = 0u;
+    s_lyr_window_center = -1;
+    s_lyr_manual_active = false;
+    s_lyr_touch_tracking = false;
+    s_lyr_touch_dragging = false;
+    s_lyr_resume_at_ms = 0;
     make_overlay();
     lv_obj_add_flag(s_overlay, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(s_overlay, gesture_cb, LV_EVENT_ALL, NULL);
@@ -3403,6 +3604,8 @@ static void gesture_cb(lv_event_t *e)
     if (code == LV_EVENT_PRESSED) {
         s_sheet_armed = false;
         s_sheet_back_hotzone = false;
+        s_lyr_touch_tracking = false;
+        s_lyr_touch_dragging = false;
         if (s_sheet_dragging) {
             return;
         }
@@ -3417,6 +3620,14 @@ static void gesture_cb(lv_event_t *e)
         }
         lv_point_t pt;
         lv_indev_get_point(indev, &pt);
+        /* 歌词页只有最上方窄条保留“下滑收回”；其余区域从按下起就交给手动浏览，
+         * 免得往下看前一句时误把整个歌词抽屉拉走。 */
+        if (s_page == PAGE_LYRICS && pt.y >= SHEET_BACK_HOTZONE &&
+            s_lyr_window_start >= 0 && s_lyr_window_count > 0u) {
+            s_lyr_touch_tracking = true;
+            s_lyr_touch_start = pt;
+            return;
+        }
         sheet_kind_t kind = SHEET_NONE;
         bool from_main = false;
         if (s_page == PAGE_MAIN) {
@@ -3465,6 +3676,27 @@ static void gesture_cb(lv_event_t *e)
         return;
     }
 
+    /* 歌词手动浏览：PRESSING 连续跟手；松手只停计时器，不立即改变浏览位置。 */
+    if (s_lyr_touch_tracking) {
+        lv_point_t pt;
+        lv_indev_get_point(indev, &pt);
+        if (code == LV_EVENT_PRESSING) {
+            if (!s_lyr_touch_dragging) {
+                int dx = pt.x - s_lyr_touch_start.x;
+                int dy = pt.y - s_lyr_touch_start.y;
+                if (abs(dy) >= LYR_MANUAL_SLOP && abs(dy) > abs(dx)) {
+                    lyrics_manual_begin();
+                }
+            }
+            if (s_lyr_touch_dragging) {
+                lyrics_manual_drag_update(pt.y);
+            }
+        } else {
+            lyrics_manual_touch_end();
+        }
+        return;
+    }
+
     if (s_sheet_dragging) {
         if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
             /* RELEASED / PRESS_LOST 先到而 33ms 定时器尚未采样时，补上松手前的
@@ -3499,6 +3731,20 @@ static void gesture_cb(lv_event_t *e)
     int adx = abs(dx);
     int ady = abs(dy);
     sheet_kind_t kind = s_sheet_drag_kind;
+
+    /* 顶部热区原本负责下滑收回；若用户从那里向上推，则改判为浏览下一页歌词。 */
+    if (!s_sheet_from_main && s_page == PAGE_LYRICS && s_sheet_armed &&
+        s_lyr_window_start >= 0 && dy < 0 && -dy >= LYR_MANUAL_SLOP && -dy > adx) {
+        s_sheet_armed = false;
+        s_sheet_back_hotzone = false;
+        s_lyr_touch_start = s_sheet_touch_start;
+        s_lyr_touch_tracking = true;
+        lyrics_manual_begin();
+        if (s_lyr_touch_dragging) {
+            lyrics_manual_drag_update(pt.y);
+        }
+        return;
+    }
 
     if (s_sheet_from_main) {
         if (s_page != PAGE_MAIN) {
@@ -3542,6 +3788,9 @@ static void gesture_cb(lv_event_t *e)
         s_sheet_drag_kind = kind;
         s_sheet_indev = saved_indev;
         s_sheet_touch_start = start;
+        if (s_sheet_drag_timer != NULL) {
+            lv_timer_resume(s_sheet_drag_timer);
+        }
         lv_indev_wait_release(indev);
         sheet_drag_update(pt.x, pt.y);
         return;
@@ -3574,6 +3823,9 @@ static void gesture_cb(lv_event_t *e)
     s_sheet_dragging = true;
     s_sheet_from_main = false;
     s_sheet_indev = indev;
+    if (s_sheet_drag_timer != NULL) {
+        lv_timer_resume(s_sheet_drag_timer);
+    }
     lv_indev_wait_release(indev);
     sheet_drag_update(pt.x, pt.y);
 }
@@ -3584,15 +3836,7 @@ static void gesture_cb(lv_event_t *e)
 static void harmonia_tick(lv_timer_t *timer)
 {
     (void)timer;
-    /* 接管拖动后 LVGL 不再派发 PRESSING；由 33ms 主定时器持续读取触点位置跟手。 */
-    if (s_sheet_dragging && s_sheet_indev != NULL) {
-        lv_point_t pt;
-        lv_indev_get_point(s_sheet_indev, &pt);
-        sheet_drag_update(pt.x, pt.y);
-        if (lv_indev_get_state(s_sheet_indev) == LV_INDEV_STATE_RELEASED) {
-            sheet_drag_finish();
-        }
-    }
+    /* 接管拖动后 LVGL 不再派发 PRESSING；由 8ms 跟手定时器读取触点位置。 */
     if (s_page == PAGE_MAIN) {
         main_update_dynamic(false);
     } else if (s_page == PAGE_CONTROL) {
@@ -3678,7 +3922,12 @@ void main_ui_create(void)
     if (s_tick_timer != NULL) {
         lv_timer_del(s_tick_timer);
     }
+    if (s_sheet_drag_timer != NULL) {
+        lv_timer_del(s_sheet_drag_timer);
+    }
     s_tick_timer = lv_timer_create(harmonia_tick, 33, NULL);
+    s_sheet_drag_timer = lv_timer_create(sheet_drag_poll_cb, 8, NULL);
+    lv_timer_pause(s_sheet_drag_timer);
     player_controller_get_status(&s_status);
     main_refresh_texts(NULL, false);
 }

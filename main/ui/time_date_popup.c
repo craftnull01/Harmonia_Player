@@ -1,8 +1,9 @@
 #include "ui/time_date_popup.h"
 
-#include "core/fonts/system_font.h"
 #include "core/hardware/display.h"
 #include "core/storage/config_store.h"
+#include "ui/harmonia_fonts/harmonia_fonts.h"
+#include "ui/harmonia_settings.h"
 #include "ui/toast.h"
 
 #include <stdio.h>
@@ -15,7 +16,7 @@
 static const char *TAG = "time_date";
 
 /* ------------------------------------------------------------------ */
-/* 布局与配色（与 settings_menu / eq_popup 的暗色主题一致）              */
+/* 布局与配色：与 Harmonia 设置页共用暖纸 / 夜墨调色板                   */
 /* ------------------------------------------------------------------ */
 
 #define TD_SCREEN_W   EXAMPLE_LCD_H_RES
@@ -28,16 +29,21 @@ static const char *TAG = "time_date";
 #define TD_ROLLER_COL_H (TD_ROLLER_H + 40)   /* 小标题 + 间距 + 滚轮 */
 #define TD_BTN_H      48
 #define TD_GAP        12
-/* 日期/时间弹窗正文、标题、滚筒和按钮统用 UI_SYSTEM_FONT 24px；
-   本次交互要求这类带取消/保存的弹窗字号放大 15%，用中心缩放保留既有布局。 */
-#define TD_FONT_ZOOM  295
+#define TD_CONTENT_W  (TD_PANEL_W - TD_PANEL_PAD * 2 - 4)
+#define TD_TITLE_ZOOM 384
+#define TD_ITEM_ZOOM  384
+#define TD_SMALL_ZOOM 295
 
-#define TD_BG         lv_color_hex(0x141414)
-#define TD_ROW_BG     lv_color_hex(0x1E1E1E)
-#define TD_SEL_BG     lv_color_hex(0x333333)
-#define TD_TEXT       lv_color_white()
-#define TD_DIM        lv_palette_main(LV_PALETTE_GREY)
-#define TD_ACCENT     lv_color_hex(0xFFC000)
+/*
+ * 颜色每次建控件时从 Harmonia 调色板读取：暖纸模式是纸底墨字、夜墨模式是
+ * 深底浅字，当前选项与主操作统一使用同一个信号橙，不能继续沿用旧暗色弹窗
+ * 的 #141414 / 黄色按钮。
+ */
+#define TD_BG         lv_color_hex(harmonia_theme_color(0))
+#define TD_ROW_BG     lv_color_hex(harmonia_theme_color(1))
+#define TD_TEXT       lv_color_hex(harmonia_theme_color(2))
+#define TD_ACCENT     lv_color_hex(harmonia_theme_color(3))
+#define TD_DIM        lv_color_hex(harmonia_theme_color(5))
 
 /* ------------------------------------------------------------------ */
 /* 状态                                                                */
@@ -53,6 +59,9 @@ static lv_obj_t *s_time_root = NULL;
 static lv_obj_t *s_time_hour = NULL;
 static lv_obj_t *s_time_min = NULL;
 static lv_obj_t *s_time_sec = NULL;
+/* 12 小时制时，小时滚轮索引仍等于真实 0..23 时；显示为“上午/下午 12/01..11”。 */
+static bool      s_time_hour_12 = false;
+static bool      s_time_hour_mode_ready = false;
 
 static lv_obj_t *s_tz_root = NULL;
 static lv_obj_t *s_tz_roller = NULL;
@@ -72,6 +81,45 @@ static char s_year_opts[100 * 5];
 static char s_month_opts[12 * 3];
 static char s_day_opts[31 * 3];
 static bool s_opts_ready = false;
+
+static uint32_t s_theme_key = 0;
+static bool     s_theme_key_ready = false;
+
+/* 主题切换会重载调色板；旧弹窗根对象里缓存的是旧颜色，下次打开前整组重建。 */
+static void popup_destroy_all_roots(void)
+{
+    if (s_date_root != NULL) {
+        lv_obj_delete(s_date_root);
+    }
+    if (s_time_root != NULL) {
+        lv_obj_delete(s_time_root);
+    }
+    if (s_tz_root != NULL) {
+        lv_obj_delete(s_tz_root);
+    }
+    if (s_range_root != NULL) {
+        lv_obj_delete(s_range_root);
+    }
+    s_date_root = s_date_year = s_date_month = s_date_day = NULL;
+    s_date_day_count = 0;
+    s_time_root = s_time_hour = s_time_min = s_time_sec = NULL;
+    s_time_hour_12 = false;
+    s_time_hour_mode_ready = false;
+    s_tz_root = s_tz_roller = NULL;
+    s_range_root = s_range_start = s_range_end = s_range_title_lbl = NULL;
+}
+
+static void popup_theme_prepare(void)
+{
+    harmonia_theme_reload();
+    uint32_t key = harmonia_theme_color(0) ^ (harmonia_theme_color(2) << 1)
+                   ^ (harmonia_theme_color(3) << 2);
+    if (s_theme_key_ready && key != s_theme_key) {
+        popup_destroy_all_roots();
+    }
+    s_theme_key = key;
+    s_theme_key_ready = true;
+}
 
 /* 时区档位（2026-11-15 改）：**动态生成**，只保留 "GMT±H[:MM]"，
    不再带城市/地区名，也不再占约 1KB 静态 .bss（原来 TZ_TABLE + s_tz_opts）。
@@ -107,7 +155,17 @@ void time_date_format_time(const rtc_time_t *t, char *buf, size_t size)
     if (t == NULL || buf == NULL || size == 0) {
         return;
     }
-    snprintf(buf, size, "%02u:%02u:%02u", t->hour, t->minute, t->second);
+    if (config_store_get_time_24h()) {
+        snprintf(buf, size, "%02u:%02u:%02u", t->hour, t->minute, t->second);
+        return;
+    }
+    /* 与控制中心 / 状态栏使用同一套 12 小时制口径：12 点不是 00 点，并带上午/下午。 */
+    unsigned hour12 = t->hour % 12u;
+    if (hour12 == 0u) {
+        hour12 = 12u;
+    }
+    snprintf(buf, size, "%02u:%02u:%02u %s", hour12, t->minute, t->second,
+             t->hour < 12u ? "上午" : "下午");
 }
 
 void time_date_format_tz(int minutes, char *buf, size_t size)
@@ -230,7 +288,7 @@ static void popup_bg_cb(lv_event_t *e)
     lv_obj_add_flag(root, LV_OBJ_FLAG_HIDDEN);
 }
 
-/* 中央面板：固定宽度、纵向 flex */
+/* 中央面板：统一为 Harmonia 的纸底、2px 墨线、直角卡片和左对齐标题。 */
 static lv_obj_t *panel_create(lv_obj_t *root, const char *title, int height)
 {
     lv_obj_t *panel = lv_obj_create(root);
@@ -239,9 +297,9 @@ static lv_obj_t *panel_create(lv_obj_t *root, const char *title, int height)
                    (TD_SCREEN_H - height) / 2);
     lv_obj_set_style_bg_color(panel, TD_BG, 0);
     lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(panel, 14, 0);
-    lv_obj_set_style_border_width(panel, 1, 0);
-    lv_obj_set_style_border_color(panel, lv_color_hex(0x333333), 0);
+    lv_obj_set_style_radius(panel, 0, 0);
+    lv_obj_set_style_border_width(panel, 2, 0);
+    lv_obj_set_style_border_color(panel, TD_TEXT, 0);
     lv_obj_set_style_pad_all(panel, TD_PANEL_PAD, 0);
     lv_obj_set_style_pad_row(panel, TD_GAP, 0);
     lv_obj_clear_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
@@ -252,28 +310,43 @@ static lv_obj_t *panel_create(lv_obj_t *root, const char *title, int height)
 
     lv_obj_t *title_lbl = lv_label_create(panel);
     lv_label_set_text(title_lbl, title);
-    lv_obj_set_style_text_font(title_lbl, UI_SYSTEM_FONT, 0);
+    lv_obj_set_width(title_lbl, TD_CONTENT_W);
+    lv_obj_set_style_text_font(title_lbl, harmonia_font_cjk(), 0);
     lv_obj_set_style_text_color(title_lbl, TD_TEXT, 0);
-    lv_obj_set_style_transform_zoom(title_lbl, TD_FONT_ZOOM, 0);
+    lv_obj_set_style_text_align(title_lbl, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_set_style_transform_zoom(title_lbl, TD_TITLE_ZOOM, 0);
+    lv_obj_set_style_transform_pivot_x(title_lbl, 0, 0);
+    lv_obj_set_style_transform_pivot_y(title_lbl, 0, 0);
+
+    /* 分隔线与标题一起构成三种日期/时间弹窗的共同顶栏。 */
+    lv_obj_t *line = lv_obj_create(panel);
+    lv_obj_remove_style_all(line);
+    lv_obj_set_size(line, TD_CONTENT_W, 1);
+    /* 分隔线贴在标题区底边，给下面的滚轮列小标题留出呼吸空间。 */
+    lv_obj_set_pos(line, 0, TD_TITLE_H);
+    lv_obj_set_style_bg_color(line, TD_TEXT, 0);
+    lv_obj_set_style_bg_opa(line, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(line, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(line, LV_OBJ_FLAG_FLOATING);
 
     return panel;
 }
 
-/* 滚轮样式：深灰底 + 选中行浅灰底 + 选中文字白色 */
+/* 滚轮样式：次纸底 + 信号橙选中行 + 墨字；夜墨下自动反相。 */
 static void roller_style_apply(lv_obj_t *roller)
 {
-    lv_obj_set_style_text_font(roller, UI_SYSTEM_FONT, 0);
+    lv_obj_set_style_text_font(roller, harmonia_font_cjk(), 0);
     lv_obj_set_style_text_color(roller, TD_DIM, 0);
     lv_obj_set_style_text_color(roller, TD_TEXT, LV_PART_SELECTED);
     lv_obj_set_style_bg_color(roller, TD_ROW_BG, 0);
     lv_obj_set_style_bg_opa(roller, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(roller, TD_SEL_BG, LV_PART_SELECTED);
+    lv_obj_set_style_bg_color(roller, TD_ACCENT, LV_PART_SELECTED);
     lv_obj_set_style_bg_opa(roller, LV_OPA_COVER, LV_PART_SELECTED);
     lv_obj_set_style_border_width(roller, 1, 0);
-    lv_obj_set_style_border_color(roller, lv_color_hex(0x333333), 0);
-    lv_obj_set_style_radius(roller, 8, 0);
+    lv_obj_set_style_border_color(roller, TD_TEXT, 0);
+    lv_obj_set_style_radius(roller, 0, 0);
     lv_obj_set_style_pad_all(roller, 4, 0);
-    lv_obj_set_style_transform_zoom(roller, TD_FONT_ZOOM, 0);
+    lv_obj_set_style_transform_zoom(roller, TD_ITEM_ZOOM, 0);
 }
 
 /* 滚轮列：上方小标题 + 滚轮 */
@@ -294,9 +367,9 @@ static lv_obj_t *roller_column_create(lv_obj_t *panel, const char *caption,
 
     lv_obj_t *cap = lv_label_create(col);
     lv_label_set_text(cap, caption);
-    lv_obj_set_style_text_font(cap, UI_SYSTEM_FONT, 0);
+    lv_obj_set_style_text_font(cap, harmonia_font_cjk(), 0);
     lv_obj_set_style_text_color(cap, TD_DIM, 0);
-    lv_obj_set_style_transform_zoom(cap, TD_FONT_ZOOM, 0);
+    lv_obj_set_style_transform_zoom(cap, TD_SMALL_ZOOM, 0);
 
     lv_obj_t *roller = lv_roller_create(col);
     lv_roller_set_options(roller, options, LV_ROLLER_MODE_NORMAL);
@@ -307,7 +380,7 @@ static lv_obj_t *roller_column_create(lv_obj_t *panel, const char *caption,
     return roller;
 }
 
-/* 按钮：primary=true 用黄色底黑字，否则深灰底白字 */
+/* 按钮：取消为纸底墨线，保存为信号橙；与 Harmonia 确认框一致。 */
 static lv_obj_t *action_button_create(lv_obj_t *parent, const char *text,
                                       bool primary, lv_event_cb_t cb,
                                       void *user_data)
@@ -315,22 +388,21 @@ static lv_obj_t *action_button_create(lv_obj_t *parent, const char *text,
     lv_obj_t *btn = lv_obj_create(parent);
     lv_obj_set_height(btn, TD_BTN_H);
     lv_obj_set_flex_grow(btn, 1);
-    lv_obj_set_style_bg_color(btn, primary ? TD_ACCENT : TD_ROW_BG, 0);
+    lv_obj_set_style_bg_color(btn, primary ? TD_ACCENT : TD_BG, 0);
     lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(btn, 10, 0);
-    lv_obj_set_style_border_width(btn, 0, 0);
-    lv_obj_set_style_bg_color(btn, primary ? lv_color_hex(0xFFD24D)
-                                           : lv_color_hex(0x2A2A2A),
-                              LV_STATE_PRESSED);
+    lv_obj_set_style_radius(btn, 0, 0);
+    lv_obj_set_style_border_width(btn, primary ? 0 : 1, 0);
+    lv_obj_set_style_border_color(btn, TD_TEXT, 0);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_80, LV_STATE_PRESSED);
     lv_obj_clear_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scrollbar_mode(btn, LV_SCROLLBAR_MODE_OFF);
 
     lv_obj_t *lbl = lv_label_create(btn);
     lv_label_set_text(lbl, text);
-    lv_obj_set_style_text_font(lbl, UI_SYSTEM_FONT, 0);
-    lv_obj_set_style_text_color(lbl, primary ? lv_color_black() : TD_TEXT, 0);
+    lv_obj_set_style_text_font(lbl, harmonia_font_cjk(), 0);
+    lv_obj_set_style_text_color(lbl, TD_TEXT, 0);
     lv_obj_center(lbl);
-    lv_obj_set_style_transform_zoom(lbl, TD_FONT_ZOOM, 0);
+    lv_obj_set_style_transform_zoom(lbl, TD_SMALL_ZOOM, 0);
 
     if (cb != NULL) {
         lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, user_data);
@@ -342,7 +414,7 @@ static lv_obj_t *action_button_create(lv_obj_t *parent, const char *text,
 static lv_obj_t *button_row_create(lv_obj_t *panel)
 {
     lv_obj_t *row = lv_obj_create(panel);
-    lv_obj_set_size(row, TD_PANEL_W - TD_PANEL_PAD * 2, TD_BTN_H);
+    lv_obj_set_size(row, TD_CONTENT_W, TD_BTN_H);
     lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(row, 0, 0);
     lv_obj_set_style_pad_all(row, 0, 0);
@@ -467,11 +539,11 @@ static void date_popup_create(void)
     s_date_root = popup_root_create();
     lv_obj_add_event_cb(s_date_root, popup_bg_cb, LV_EVENT_CLICKED, s_date_root);
 
-    lv_obj_t *panel = panel_create(s_date_root, "设置日期",
+    lv_obj_t *panel = panel_create(s_date_root, "日期设置",
                                    TD_PANEL_PAD * 2 + TD_TITLE_H + TD_GAP
                                    + TD_ROLLER_COL_H + TD_GAP + TD_BTN_H);
     lv_obj_t *rollers = lv_obj_create(panel);
-    lv_obj_set_size(rollers, TD_PANEL_W - TD_PANEL_PAD * 2, TD_ROLLER_COL_H);
+    lv_obj_set_size(rollers, TD_CONTENT_W, TD_ROLLER_COL_H);
     lv_obj_set_style_bg_opa(rollers, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(rollers, 0, 0);
     lv_obj_set_style_pad_all(rollers, 0, 0);
@@ -482,7 +554,7 @@ static void date_popup_create(void)
     lv_obj_set_flex_align(rollers, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START,
                           LV_FLEX_ALIGN_CENTER);
 
-    const int col_w = (TD_PANEL_W - TD_PANEL_PAD * 2 - 16) / 3;
+    const int col_w = (TD_CONTENT_W - 16) / 3;
     s_date_year = roller_column_create(rollers, "年", s_year_opts, col_w);
     s_date_month = roller_column_create(rollers, "月", s_month_opts, col_w);
     s_date_day = roller_column_create(rollers, "日", s_day_opts, col_w);
@@ -500,6 +572,7 @@ static void date_popup_create(void)
 
 void time_date_popup_show_date(void)
 {
+    popup_theme_prepare();
     options_init();
     if (s_date_root == NULL) {
         date_popup_create();
@@ -559,16 +632,45 @@ static void time_save_cb(lv_event_t *e)
     }
 }
 
+/* 小时滚轮：24 小时制显示 00..23；12 小时制显示 上午/下午 12/01..11。
+ * 两种排法的滚轮索引都直接等于真实小时（0..23），保存逻辑无需区分制式。 */
+static void time_hour_options_build(char *buf, size_t cap, bool h12)
+{
+    size_t used = 0;
+    if (buf == NULL || cap == 0u) {
+        return;
+    }
+    buf[0] = '\0';
+    for (int h = 0; h < 24; h++) {
+        char item[24];
+        if (h12) {
+            int hour12 = h % 12;
+            if (hour12 == 0) {
+                hour12 = 12;
+            }
+            snprintf(item, sizeof(item), "%s %02d", h < 12 ? "上午" : "下午", hour12);
+        } else {
+            snprintf(item, sizeof(item), "%02d", h);
+        }
+        int n = snprintf(buf + used, cap - used, "%s%s", item, h < 23 ? "\n" : "");
+        if (n < 0 || (size_t)n >= cap - used) {
+            ESP_LOGW(TAG, "time hour options truncated at %d", h);
+            break;
+        }
+        used += (size_t)n;
+    }
+}
+
 static void time_popup_create(void)
 {
     s_time_root = popup_root_create();
     lv_obj_add_event_cb(s_time_root, popup_bg_cb, LV_EVENT_CLICKED, s_time_root);
 
-    lv_obj_t *panel = panel_create(s_time_root, "设置时间",
+    lv_obj_t *panel = panel_create(s_time_root, "时间设置",
                                    TD_PANEL_PAD * 2 + TD_TITLE_H + TD_GAP
                                    + TD_ROLLER_COL_H + TD_GAP + TD_BTN_H);
     lv_obj_t *rollers = lv_obj_create(panel);
-    lv_obj_set_size(rollers, TD_PANEL_W - TD_PANEL_PAD * 2, TD_ROLLER_COL_H);
+    lv_obj_set_size(rollers, TD_CONTENT_W, TD_ROLLER_COL_H);
     lv_obj_set_style_bg_opa(rollers, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(rollers, 0, 0);
     lv_obj_set_style_pad_all(rollers, 0, 0);
@@ -579,19 +681,14 @@ static void time_popup_create(void)
     lv_obj_set_flex_align(rollers, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START,
                           LV_FLEX_ALIGN_CENTER);
 
-    char opts[24 * 4];
-    const int col_w = (TD_PANEL_W - TD_PANEL_PAD * 2 - 16) / 3;
+    char opts[24 * 12];
+    const int col_w = (TD_CONTENT_W - 16) / 3;
 
-    opts[0] = '\0';
-    for (int h = 0; h < 24; h++) {
-        char tmp[8];
-        snprintf(tmp, sizeof(tmp), "%02d", h);
-        strcat(opts, tmp);
-        if (h < 23) {
-            strcat(opts, "\n");
-        }
-    }
+    bool h12 = !config_store_get_time_24h();
+    time_hour_options_build(opts, sizeof(opts), h12);
     s_time_hour = roller_column_create(rollers, "时", opts, col_w);
+    s_time_hour_12 = h12;
+    s_time_hour_mode_ready = true;
 
     /* 60 个档位：每个 2 字符 + 换行，约 180 字节 */
     char opts60[200];
@@ -624,6 +721,7 @@ static void time_popup_create(void)
 
 void time_date_popup_show_time(void)
 {
+    popup_theme_prepare();
     if (s_time_root == NULL) {
         time_popup_create();
     }
@@ -631,6 +729,14 @@ void time_date_popup_show_time(void)
     if (!read_rtc(&cur)) {
         ui_toast_show("RTC 不可用，无法设置时间");
         return;
+    }
+    bool h12 = !config_store_get_time_24h();
+    if (!s_time_hour_mode_ready || h12 != s_time_hour_12) {
+        char opts[24 * 12];
+        time_hour_options_build(opts, sizeof(opts), h12);
+        lv_roller_set_options(s_time_hour, opts, LV_ROLLER_MODE_NORMAL);
+        s_time_hour_12 = h12;
+        s_time_hour_mode_ready = true;
     }
     lv_roller_set_selected(s_time_hour, cur.hour, LV_ANIM_OFF);
     lv_roller_set_selected(s_time_min, cur.minute, LV_ANIM_OFF);
@@ -753,13 +859,10 @@ static bool tz_popup_create(void)
 
     lv_obj_t *panel = panel_create(s_tz_root, "时区设置",
                                    TD_PANEL_PAD * 2 + TD_TITLE_H + TD_GAP
-                                   + TD_ROLLER_H + TD_GAP + TD_BTN_H);
-    s_tz_roller = lv_roller_create(panel);
-    lv_roller_set_options(s_tz_roller, options, LV_ROLLER_MODE_NORMAL);
+                                   + TD_ROLLER_COL_H + TD_GAP + TD_BTN_H);
+    /* 时区与日期、时间共用同一种“列标题 + 滚轮”的布局和面板高度。 */
+    s_tz_roller = roller_column_create(panel, "时区", options, TD_CONTENT_W);
     lv_free(options);
-    lv_roller_set_visible_row_count(s_tz_roller, 4);
-    lv_obj_set_size(s_tz_roller, TD_PANEL_W - TD_PANEL_PAD * 2, TD_ROLLER_H);
-    roller_style_apply(s_tz_roller);
 
     lv_obj_t *btns = button_row_create(panel);
     action_button_create(btns, "取消", false, tz_cancel_cb, NULL);
@@ -769,6 +872,7 @@ static bool tz_popup_create(void)
 
 void time_date_popup_show_tz(void)
 {
+    popup_theme_prepare();
     options_init();
     if (s_tz_root == NULL && !tz_popup_create()) {
         ui_toast_show("内存不足，无法打开时区设置");
@@ -822,7 +926,7 @@ static void range_popup_create(void)
     s_range_title_lbl = lv_obj_get_child(panel, 0);
 
     lv_obj_t *rollers = lv_obj_create(panel);
-    lv_obj_set_size(rollers, TD_PANEL_W - TD_PANEL_PAD * 2, TD_ROLLER_COL_H);
+    lv_obj_set_size(rollers, TD_CONTENT_W, TD_ROLLER_COL_H);
     lv_obj_set_style_bg_opa(rollers, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(rollers, 0, 0);
     lv_obj_set_style_pad_all(rollers, 0, 0);
@@ -833,7 +937,7 @@ static void range_popup_create(void)
     lv_obj_set_flex_align(rollers, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START,
                           LV_FLEX_ALIGN_CENTER);
 
-    const int col_w = (TD_PANEL_W - TD_PANEL_PAD * 2 - 8) / 2;
+    const int col_w = (TD_CONTENT_W - 8) / 2;
     s_range_start = roller_column_create(rollers, "开始", s_hour_opts, col_w);
     s_range_end = roller_column_create(rollers, "结束", s_hour_opts, col_w);
 
@@ -846,6 +950,7 @@ void time_date_popup_show_hour_range(const char *title, uint8_t start_hour,
                                      uint8_t end_hour,
                                      time_date_hour_range_cb_t on_save)
 {
+    popup_theme_prepare();
     options_init();
     if (s_range_root == NULL) {
         range_popup_create();

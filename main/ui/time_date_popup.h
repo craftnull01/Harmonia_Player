@@ -16,8 +16,8 @@ extern "C" {
  *
  * 四个弹窗都挂在 lv_layer_top() 上（全屏遮罩 + 中央面板），覆盖设置菜单与
  * 状态栏；点击面板外 = 取消。面板内是 LVGL roller 滚轮：
- *   - 设置日期：年 / 月 / 日三列，日数随年月（含闰年）动态变化；
- *   - 设置时间：时 / 分 / 秒三列；
+ *   - 日期设置：年 / 月 / 日三列，日数随年月（含闰年）动态变化；
+ *   - 时间设置：时 / 分 / 秒三列；12 小时制下小时列显示上午/下午；
  *   - 时区设置：单个滚轮，UTC-12:00 ~ UTC+14:00 的常用偏移（含半小时、
  *     三刻钟档）；
  *   - 小时区间：开始 / 结束两个滚轮（00:00~23:00），供睡眠定时器的
@@ -37,10 +37,10 @@ void time_date_popup_set_refresh_cb(void (*cb)(void));
 /** @brief 触发一次外部状态刷新（无回调时无操作） */
 void time_date_popup_notify_changed(void);
 
-/** @brief 打开「设置日期」滚轮弹窗（初始值取当前 RTC 时间） */
+/** @brief 打开「日期设置」滚轮弹窗（初始值取当前 RTC 时间） */
 void time_date_popup_show_date(void);
 
-/** @brief 打开「设置时间」滚轮弹窗（初始值取当前 RTC 时间） */
+/** @brief 打开「时间设置」滚轮弹窗（初始值取当前 RTC 时间） */
 void time_date_popup_show_time(void);
 
 /** @brief 打开「时区设置」滚轮弹窗（初始值取 config_store 时区） */
@@ -78,7 +78,7 @@ void time_date_popup_show_hour_range(const char *title, uint8_t start_hour,
 /** @brief "YYYY-MM-DD" */
 void time_date_format_date(const rtc_time_t *t, char *buf, size_t size);
 
-/** @brief "HH:MM:SS" */
+/** @brief 按时间制式显示 "HH:MM:SS"（24h）或 "hh:mm:ss 上午/下午"（12h） */
 void time_date_format_time(const rtc_time_t *t, char *buf, size_t size);
 
 /** @brief "GMT+8" / "GMT-3:30" / "GMT+5:45" / "GMT"（2026-11-15 起由 UTC 改叫 GMT，
