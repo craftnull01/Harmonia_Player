@@ -282,20 +282,26 @@ static lv_obj_t *hs_label(lv_obj_t *p, int x, int y, int w,
     return o;
 }
 
-/* 底部说明统一用 24px 全字库按 80% 缩放（约 19.2px），与 24px 的设置项形成层级。
+/* 底部说明统一用 24px 全字库按 90% 缩放（约 21.6px），与 24px 的设置项形成层级。
  * LVGL 的 transform 不参与换行排版，对象宽度要按缩放倍数反算，
  * 这样可见宽度才是指定值，既不会提前折行，也不会越出右侧屏幕边界。 */
-#define HS_NOTE80_ZOOM 205
-static lv_obj_t *hs_note80(int x, int y, int visible_w, const char *text, uint32_t color)
+#define HS_NOTE90_ZOOM 230
+static lv_obj_t *hs_note90_label(lv_obj_t *parent, int x, int y, int visible_w,
+                                 const char *text, uint32_t color)
 {
-    int layout_w = (visible_w * 256 + HS_NOTE80_ZOOM - 1) / HS_NOTE80_ZOOM;
-    lv_obj_t *o = hs_label(s_parent, x, y, layout_w, text,
+    int layout_w = (visible_w * 256 + HS_NOTE90_ZOOM - 1) / HS_NOTE90_ZOOM;
+    lv_obj_t *o = hs_label(parent, x, y, layout_w, text,
                            harmonia_font_content(), color, LV_TEXT_ALIGN_LEFT);
     lv_obj_set_style_text_line_space(o, 0, 0);
-    lv_obj_set_style_transform_zoom(o, HS_NOTE80_ZOOM, 0);
+    lv_obj_set_style_transform_zoom(o, HS_NOTE90_ZOOM, 0);
     lv_obj_set_style_transform_pivot_x(o, 0, 0);
     lv_obj_set_style_transform_pivot_y(o, 0, 0);
     return o;
+}
+
+static lv_obj_t *hs_note90(int x, int y, int visible_w, const char *text, uint32_t color)
+{
+    return hs_note90_label(s_parent, x, y, visible_w, text, color);
 }
 
 /* 设置项统一用现有 16px 点阵字做 +50% 变换：左列以左上为锚，右值以右上为锚，
@@ -1017,17 +1023,47 @@ static void hs_build_audio(void)
     hs_toggle_row(261, 44, "解除音量限制", config_store_get_volume_unlock(), ACT_AUDIO_UNLOCK);
 
     /*
-     * 音色说明按参考文档压缩为每档一行，保留听感关键词与代表曲风。
-     * 使用 80% 字号能完整显示五档说明；安全警告缩成一行保留。
+     * 音色说明完整写入五档听感与适合曲风。说明区相对“解除音量限制”行的
+     * 底部分隔线（y=304）留出 11px 呼吸空间，其余区域做成独立纵向滚动视口。
+     * 这里把 90% 缩放放在滚动容器上：这样 LVGL 滚动范围、命中区和滚动条
+     * 都在同一坐标系中计算；容器逻辑尺寸按 230/256 反算，可见宽度仍为 438。
      */
-    hs_note80(16, 305, 438,
+    const int note_x = 16;
+    const int note_y = 315;
+    const int note_w = 438;
+    const int note_h = 140;
+    const int note_layout_w = (note_w * 256 + HS_NOTE90_ZOOM - 1) / HS_NOTE90_ZOOM;
+    const int note_layout_h = (note_h * 256 + HS_NOTE90_ZOOM - 1) / HS_NOTE90_ZOOM;
+    lv_obj_t *note = lv_obj_create(s_parent);
+    lv_obj_remove_style_all(note);
+    lv_obj_set_pos(note, note_x, note_y);
+    lv_obj_set_size(note, note_layout_w, note_layout_h);
+    lv_obj_set_style_bg_opa(note, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(note, 0, 0);
+    lv_obj_set_style_radius(note, 0, 0);
+    lv_obj_set_style_pad_all(note, 0, 0);
+    lv_obj_add_flag(note, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(note, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(note, LV_SCROLLBAR_MODE_ON);
+    lv_obj_set_style_width(note, 4, LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(note, 0, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_color(note, hs_col(s_pal.orange), LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(note, LV_OPA_COVER, LV_PART_SCROLLBAR);
+    lv_obj_set_style_transform_zoom(note, HS_NOTE90_ZOOM, 0);
+    lv_obj_set_style_transform_pivot_x(note, 0, 0);
+    lv_obj_set_style_transform_pivot_y(note, 0, 0);
+
+    /* 右侧预留约 12 个逻辑像素给滚动条，正文不会压到指示条上。 */
+    lv_obj_t *text = hs_label(note, 0, 0, note_layout_w - 12,
         "直通/1.73V增益仅限外接音箱或高阻耳机。\n"
-        "陡峭/线性相位：清晰规整，交响、室内乐、原声。\n"
-        "缓降/线性相位：自然柔和，轻音乐、爵士、乡村。\n"
-        "缓降/最小相位：人声温润，流行、R&B、民谣。\n"
-        "陡峭/最小相位：凌厉紧实，摇滚、电子、金属。\n"
-        "无过采样：顺滑、模拟韵味，爵士、蓝调、黑胶。",
-        s_pal.ink);
+        "陡峭/线性相位：声场规整、结像清晰。适合大编制交响乐、室内乐、原声录音。\n"
+        "缓降/线性相位：自然柔和、线条顺滑。适合轻音乐、爵士乐、乡村音乐、木吉他弹唱。\n"
+        "缓降/最小相位：人声温润、氛围感强。适合流行人声、R&B、民谣、老歌。\n"
+        "陡峭/最小相位：瞬态凌厉、低频紧实。适合摇滚、电子舞曲、嘻哈、金属乐。\n"
+        "无过采样：极度顺滑、极具模拟韵味。适合爵士人声、蓝调、黑胶转制音源、\n"
+        "复古老录音。",
+        harmonia_font_content(), s_pal.ink, LV_TEXT_ALIGN_LEFT);
+    lv_obj_set_style_text_line_space(text, 0, 0);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1367,7 +1403,7 @@ static void hs_build_enclave(void)
     hs_label(s_parent, 20, 190, 420,
              "飞地与交互域互斥，需重启进入，\n进入后播放器停止工作。",
              harmonia_font_cjk(), s_pal.orange, LV_TEXT_ALIGN_LEFT);
-    hs_note80(20, 270, 430,
+    hs_note90(20, 270, 430,
               "飞地模式提供 USB 声卡 / USB 传歌等独立功能。\n"
               "进入前会保存播放进度并关闭音频输出。",
               s_pal.ink);
@@ -1390,7 +1426,7 @@ static void hs_build_about(void)
                  (unsigned)(tenths / 10u), (unsigned)(tenths % 10u), (unsigned)used_pct);
     }
     hs_row_text(250, 54, "存储卡容量", storage, -1);
-    hs_note80(20, 333, 430,
+    hs_note90(20, 333, 430,
               "Harmonia Player\n开放、专注音乐播放的播放器固件。",
               s_pal.ink);
 }
