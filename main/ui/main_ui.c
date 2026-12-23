@@ -317,6 +317,11 @@ static lv_obj_t *s_lib_row_title[LIB_ROWS];
 static lv_obj_t *s_lib_row_tag[LIB_ROWS];
 static int8_t s_lib_row_kind[LIB_ROWS]; /* 0=目录, 1=歌曲 */
 static uint32_t s_lib_row_idx[LIB_ROWS];
+/* 稳定行池：槽位记住自己绑定的是当前视图里的哪一项，UINT32_MAX 表示空闲。
+ * 滚动跨行时只回收离开视口的一行，而不是把整屏 9 行全部改绑新歌。 */
+static uint32_t s_lib_row_local[LIB_ROWS];
+/* 行对象上次应用的选中样式（-1=尚未应用），避免每个滚动事件重复着色。 */
+static int8_t s_lib_row_style_sel[LIB_ROWS];
 static uint8_t s_lib_tab_idx;
 /* “文件夹”进入的“全部曲目”只显示所选目录；再次点“全部曲目”恢复全库。 */
 static bool s_lib_folder_active;
@@ -341,6 +346,9 @@ static int32_t s_lib_thumb_h;
 static int32_t s_lib_thumb_y;
 static int32_t s_lib_scroll_grab_y;
 static bool s_lib_scroll_dragging;
+static uint32_t s_lib_spacer_h;
+/* 字母轨上次重绘到的选中项；同一项内滚动不重复设置字号和颜色。 */
+static int8_t s_lib_alpha_painted;
 
 /* 全屏歌词：不保留顶部歌名栏，整屏作为 424×460 的滚动视口。 */
 #define LYR_ROWS 11
@@ -2162,8 +2170,10 @@ static void lib_scroll_update_visuals(int32_t sy)
         travel = 0;
     }
     int32_t top = LIB_SCROLL_TRACK_Y + (int32_t)(((int64_t)sy * travel) / s_lib_scroll_max);
-    s_lib_thumb_y = top;
-    lv_obj_set_y(s_lib_scroll_thumb, top);
+    if (s_lib_thumb_y != top) {
+        s_lib_thumb_y = top;
+        lv_obj_set_y(s_lib_scroll_thumb, top);
+    }
 }
 
 static void lib_alpha_style(void)
@@ -2181,6 +2191,12 @@ static void lib_alpha_style(void)
         }
         s_lib_alpha_active = (int8_t)active;
     }
+    /* 只有在字母轨当前项发生变化时才需要改样式。普通纵向滚动大部分帧仍停在
+     * 同一个首字母；逐帧重设 18 个标签的 transform/颜色会平白触发大面积重绘。 */
+    if (active == (int)s_lib_alpha_painted) {
+        return;
+    }
+    s_lib_alpha_painted = (int8_t)active;
     for (int i = 0; i < LIB_ALPHA_MAX; ++i) {
         lv_obj_t *lbl = s_lib_alpha_lbl[i];
         if (lbl == NULL || i >= (int)s_lib_alpha_count) {
@@ -2232,6 +2248,8 @@ static void lib_alpha_build_index(uint32_t start, uint32_t count)
     }
     s_lib_alpha_count = 0;
     s_lib_alpha_active = -1;
+    /* 下面先把所有可见字母恢复为普通样式，再让 lib_alpha_style 重新着色。 */
+    s_lib_alpha_painted = -2;
 
     uint32_t group_first[27];
     for (int i = 0; i < 27; ++i) {
@@ -2294,6 +2312,85 @@ static void lib_alpha_build_index(uint32_t start, uint32_t count)
     lib_alpha_style();
 }
 
+/*
+ * 行样式只在选中状态变化时写回。LVGL 的样式 setter 没有“值相同就跳过”，
+ * 在 LV_EVENT_SCROLL 热路径里无条件重设 9 行颜色会人为制造大量失效区域。
+ */
+static void lib_row_apply_selection(int slot, bool selected)
+{
+    if (slot < 0 || slot >= LIB_ROWS || s_lib_row[slot] == NULL) {
+        return;
+    }
+    lv_obj_t *title = s_lib_row_title[slot];
+    /* 选中行允许横向循环滚动长歌名，其余行固定单行省略。 */
+    lv_label_long_mode_t title_mode = selected ? LV_LABEL_LONG_SCROLL_CIRCULAR : LV_LABEL_LONG_DOT;
+    if (lv_label_get_long_mode(title) != title_mode) {
+        lv_label_set_long_mode(title, title_mode);
+    }
+    if (s_lib_row_style_sel[slot] == (int8_t)selected) {
+        return;
+    }
+    s_lib_row_style_sel[slot] = (int8_t)selected;
+    lv_obj_set_style_bg_color(s_lib_row[slot], cc(selected ? HC_INK : HC_PAPER), 0);
+    lv_obj_set_style_bg_opa(s_lib_row[slot], LV_OPA_COVER, 0);
+    lv_obj_set_style_text_color(title, cc(selected ? HC_PAPER : HC_INK), 0);
+    lv_obj_set_style_text_color(s_lib_row_num[slot], cc(selected ? HC_ORANGE : HC_MUTED), 0);
+}
+
+/* 把空闲行槽绑定到当前视图的 local 项；全局索引仍按目录 di / 全库 gi 保存。 */
+static void lib_row_bind(int slot, uint32_t local)
+{
+    lv_obj_t *row = s_lib_row[slot];
+    if (row == NULL) {
+        return;
+    }
+    s_lib_row_local[slot] = local;
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_HIDDEN);
+    /* 行对象按视图内索引固定在自己的全局纵坐标，滚动时由 LVGL 剪裁视口。 */
+    lv_obj_set_pos(row, 0, (int32_t)(local * ROW_H));
+    char num[16], title[196], tag[16];
+    bool selected = false;
+    if (s_lib_tab_idx == 0) {
+        uint32_t di = local;
+        uint32_t dirs = playlist_dir_count();
+        s_lib_row_kind[slot] = 0;
+        s_lib_row_idx[slot] = di;
+        const playlist_dir_entry_t *de = (di < dirs) ? playlist_dir_at(di) : NULL;
+        const char *dn = (de != NULL) ? playlist_get_string(de->name_str) : "";
+        snprintf(num, sizeof(num), "%02u", (unsigned)(di + 1u));
+        playlist_song_display_name(dn, title, sizeof(title));
+        /* 目录行只保留名称和进入箭头，右侧类型字样不再显示。 */
+        snprintf(tag, sizeof(tag), ">");
+    } else {
+        /* start 是当前目录筛选的歌曲起点；行号与播放索引仍是全库 gi。 */
+        uint32_t start = 0, count = 0;
+        (void)lib_view_bounds(&start, &count);
+        uint32_t gi = start + local;
+        s_lib_row_kind[slot] = 1;
+        s_lib_row_idx[slot] = gi;
+        const playlist_song_entry_t *se = playlist_song_at(gi);
+        const char *raw = (se != NULL) ? playlist_get_string(se->name_str) : "";
+        selected = s_status.has_song && gi == s_status.cur_global;
+        snprintf(num, sizeof(num), "%02u", (unsigned)(gi + 1u));
+        playlist_song_display_name(raw, title, sizeof(title));
+        /* 全部曲目不再显示右侧格式列，把宽度让给歌曲名。 */
+        tag[0] = '\0';
+    }
+    int32_t title_layout_w = (s_lib_tab_idx == 0) ? LIB_TITLE_LAYOUT_W : LIB_SONG_TITLE_LAYOUT_W;
+    if (lv_obj_get_width(s_lib_row_title[slot]) != title_layout_w) {
+        lv_obj_set_width(s_lib_row_title[slot], title_layout_w);
+    }
+    if (s_lib_tab_idx == 0) {
+        lv_obj_remove_flag(s_lib_row_tag[slot], LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_lib_row_tag[slot], LV_OBJ_FLAG_HIDDEN);
+    }
+    lib_row_apply_selection(slot, selected);
+    label_set_if_changed(s_lib_row_num[slot], num);
+    label_set_if_changed(s_lib_row_title[slot], title);
+    label_set_if_changed(s_lib_row_tag[slot], tag);
+}
+
 static void lib_refresh_rows(bool reset_scroll)
 {
     if (s_lib_list == NULL || s_lib_spacer == NULL) {
@@ -2306,19 +2403,33 @@ static void lib_refresh_rows(bool reset_scroll)
         count = 0;
     }
     uint32_t content_h = count > 0u ? count * ROW_H : 0u;
-    s_lib_scroll_max = content_h > LIB_BODY_H ? (int32_t)(content_h - LIB_BODY_H) : 0;
-    s_lib_thumb_h = 0;
-    if (s_lib_scroll_max > 0) {
-        s_lib_thumb_h = (int32_t)(((int64_t)LIB_SCROLL_TRACK_H * LIB_BODY_H) / content_h);
-        if (s_lib_thumb_h < LIB_THUMB_MIN_H) {
-            s_lib_thumb_h = LIB_THUMB_MIN_H;
+    uint32_t spacer_h = count > 0u ? content_h : 1u;
+    int32_t new_scroll_max = content_h > LIB_BODY_H ? (int32_t)(content_h - LIB_BODY_H) : 0;
+    int32_t new_thumb_h = 0;
+    if (new_scroll_max > 0) {
+        new_thumb_h = (int32_t)(((int64_t)LIB_SCROLL_TRACK_H * LIB_BODY_H) / content_h);
+        if (new_thumb_h < LIB_THUMB_MIN_H) {
+            new_thumb_h = LIB_THUMB_MIN_H;
         }
-        if (s_lib_thumb_h > LIB_SCROLL_TRACK_H) {
-            s_lib_thumb_h = LIB_SCROLL_TRACK_H;
+        if (new_thumb_h > LIB_SCROLL_TRACK_H) {
+            new_thumb_h = LIB_SCROLL_TRACK_H;
         }
     }
-    lv_obj_set_height(s_lib_spacer, (int32_t)(count > 0u ? content_h : 1u));
-    lv_obj_update_layout(s_lib_list);
+    int32_t old_thumb_h = s_lib_thumb_h;
+    s_lib_scroll_max = new_scroll_max;
+    s_lib_thumb_h = new_thumb_h;
+    /*
+     * 布局只需要在内容高度变化、重开或切换页签时重算。正常滚动事件里反复
+     * lv_obj_update_layout(s_lib_list) 会触发一次额外布局遍历，属于热路径浪费。
+     */
+    bool geometry_changed = reset_scroll || s_lib_spacer_h != spacer_h;
+    if (s_lib_spacer_h != spacer_h) {
+        s_lib_spacer_h = spacer_h;
+        lv_obj_set_height(s_lib_spacer, (int32_t)spacer_h);
+    }
+    if (geometry_changed) {
+        lv_obj_update_layout(s_lib_list);
+    }
     int32_t sy = lv_obj_get_scroll_y(s_lib_list);
     if (sy < 0) {
         sy = 0;
@@ -2326,6 +2437,7 @@ static void lib_refresh_rows(bool reset_scroll)
     if (sy > s_lib_scroll_max) {
         sy = s_lib_scroll_max;
     }
+    uint32_t old_first = s_lib_first;
     if (reset_scroll) {
         int32_t target_sy = 0;
         /* 每次重新打开默认回到“全部曲目”，并恢复上次停下的滚动位置。
@@ -2354,72 +2466,71 @@ static void lib_refresh_rows(bool reset_scroll)
         }
     }
     uint32_t first = s_lib_first;
-    uint32_t dirs = playlist_dir_count();
+    bool first_changed = old_first != first;
+
+    /*
+     * 稳定行池：页签或筛选切换时清空绑定；普通滚动只回收离开视口范围的行槽，
+     * 仍在视口内的行保留对象、文字、长标题动画状态。新进入视口的一项才绑定。
+     * 这样跨一行时只重写一个标题；同一 first 内的所有滚动事件更是零文本改动。
+     */
+    if (reset_scroll) {
+        for (int slot = 0; slot < LIB_ROWS; ++slot) {
+            s_lib_row_local[slot] = UINT32_MAX;
+        }
+    }
+    uint32_t visible = first < count ? count - first : 0u;
+    if (visible > (uint32_t)LIB_ROWS) {
+        visible = (uint32_t)LIB_ROWS;
+    }
+    if (!reset_scroll) {
+        for (int slot = 0; slot < LIB_ROWS; ++slot) {
+            uint32_t local = s_lib_row_local[slot];
+            if (local != UINT32_MAX && (local < first || local >= first + visible)) {
+                s_lib_row_local[slot] = UINT32_MAX;
+            }
+        }
+    }
+    for (uint32_t i = 0; i < visible; ++i) {
+        uint32_t local = first + i;
+        bool bound = false;
+        for (int slot = 0; slot < LIB_ROWS; ++slot) {
+            if (s_lib_row_local[slot] == local) {
+                bound = true;
+                break;
+            }
+        }
+        if (bound) {
+            continue;
+        }
+        int free_slot = -1;
+        for (int slot = 0; slot < LIB_ROWS; ++slot) {
+            if (s_lib_row_local[slot] == UINT32_MAX) {
+                free_slot = slot;
+                break;
+            }
+        }
+        if (free_slot < 0) {
+            break;  /* 可见行数不超过 LIB_ROWS，正常不会发生。 */
+        }
+        lib_row_bind(free_slot, local);
+    }
     for (int slot = 0; slot < LIB_ROWS; ++slot) {
         lv_obj_t *row = s_lib_row[slot];
         if (row == NULL) {
             continue;
         }
-        uint32_t local = first + (uint32_t)slot;
-        if (local >= count) {
+        uint32_t local = s_lib_row_local[slot];
+        if (local == UINT32_MAX) {
             lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
             s_lib_row_kind[slot] = -1;
             continue;
         }
-        lv_obj_remove_flag(row, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_pos(row, 0, (int32_t)(local * ROW_H));
-        char num[16], title[196], tag[16];
-        bool selected = false;
-        if (s_lib_tab_idx == 0) {
-            uint32_t di = first + (uint32_t)slot;
-            s_lib_row_kind[slot] = 0;
-            s_lib_row_idx[slot] = di;
-            const playlist_dir_entry_t *de = (di < dirs) ? playlist_dir_at(di) : NULL;
-            const char *dn = (de != NULL) ? playlist_get_string(de->name_str) : "";
-            snprintf(num, sizeof(num), "%02u", (unsigned)(di + 1u));
-            playlist_song_display_name(dn, title, sizeof(title));
-            /* 目录行只保留名称和进入箭头，右侧类型字样不再显示。 */
-            snprintf(tag, sizeof(tag), ">");
-        } else {
-            uint32_t gi = start + first + (uint32_t)slot;
-            s_lib_row_kind[slot] = 1;
-            s_lib_row_idx[slot] = gi;
-            const playlist_song_entry_t *se = playlist_song_at(gi);
-            const char *raw = (se != NULL) ? playlist_get_string(se->name_str) : "";
-            selected = s_status.has_song && gi == s_status.cur_global;
-            snprintf(num, sizeof(num), "%02u", (unsigned)(gi + 1u));
-            playlist_song_display_name(raw, title, sizeof(title));
-            /* 全部曲目不再显示右侧格式列，把宽度让给歌曲名。 */
-            tag[0] = '\0';
-        }
-        /*
-         * 选中行允许横向循环滚动长歌名，其余行固定单行省略。
-         * 只在模式切换时调用 set_long_mode，避免每次滚动刷新都把动画重置。
-         */
-        lv_label_long_mode_t title_mode = selected ? LV_LABEL_LONG_SCROLL_CIRCULAR : LV_LABEL_LONG_DOT;
-        if (lv_label_get_long_mode(s_lib_row_title[slot]) != title_mode) {
-            lv_label_set_long_mode(s_lib_row_title[slot], title_mode);
-        }
-        int32_t title_layout_w = (s_lib_tab_idx == 0) ? LIB_TITLE_LAYOUT_W : LIB_SONG_TITLE_LAYOUT_W;
-        if (lv_obj_get_width(s_lib_row_title[slot]) != title_layout_w) {
-            lv_obj_set_width(s_lib_row_title[slot], title_layout_w);
-        }
-        if (s_lib_tab_idx == 0) {
-            lv_obj_remove_flag(s_lib_row_tag[slot], LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_add_flag(s_lib_row_tag[slot], LV_OBJ_FLAG_HIDDEN);
-        }
-        label_set_if_changed(s_lib_row_num[slot], num);
-        label_set_if_changed(s_lib_row_title[slot], title);
-        label_set_if_changed(s_lib_row_tag[slot], tag);
-        lv_obj_set_style_bg_color(row, cc(selected ? HC_INK : HC_PAPER), 0);
-        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-        lv_obj_set_style_text_color(s_lib_row_title[slot], cc(selected ? HC_PAPER : HC_INK), 0);
-        lv_obj_set_style_text_color(s_lib_row_num[slot], cc(selected ? HC_ORANGE : HC_MUTED), 0);
-        if (s_lib_tab_idx == 0) {
-            lv_obj_set_style_text_color(s_lib_row_tag[slot], cc(HC_MUTED), 0);
-        }
+        /* 曲库打开期间如后台自然切歌，已留在屏上的行也能同步选中态。 */
+        bool selected = s_lib_tab_idx == 1u && s_status.has_song &&
+                        start + local == s_status.cur_global;
+        lib_row_apply_selection(slot, selected);
     }
+
     if (s_lib_empty != NULL) {
         if (count == 0u) {
             lv_obj_remove_flag(s_lib_empty, LV_OBJ_FLAG_HIDDEN);
@@ -2427,16 +2538,15 @@ static void lib_refresh_rows(bool reset_scroll)
             lv_obj_add_flag(s_lib_empty, LV_OBJ_FLAG_HIDDEN);
         }
     }
-    if (s_lib_scroll_thumb != NULL) {
-        if (s_lib_thumb_h > 0) {
-            lv_obj_set_height(s_lib_scroll_thumb, s_lib_thumb_h);
-        }
+    if (s_lib_scroll_thumb != NULL && s_lib_thumb_h > 0 && s_lib_thumb_h != old_thumb_h) {
+        lv_obj_set_height(s_lib_scroll_thumb, s_lib_thumb_h);
     }
     lib_scroll_update_visuals(sy);
     if (reset_scroll) {
         lib_alpha_build_index(start, count);
+    } else if (first_changed) {
+        lib_alpha_style();
     }
-    lib_alpha_style();
     s_lib_updating = false;
 }
 
@@ -2641,6 +2751,7 @@ static void lib_tab_cb(lv_event_t *e)
     s_lib_tab_idx = tab;
     /* 点击页签视为显式切换范围：特别是按“全部曲目”可退出目录筛选。 */
     s_lib_folder_active = false;
+    s_lib_folder_song_start = 0;
     s_lib_folder_song_count = 0;
     lib_tab_style();
     lib_refresh_rows(true);
@@ -2653,6 +2764,7 @@ static void library_open(void)
     /* 默认直接看全库；文件夹页签仍可切换并按名称查看目录。 */
     s_lib_tab_idx = 1;
     s_lib_folder_active = false;
+    s_lib_folder_song_start = 0;
     s_lib_folder_song_count = 0;
     s_lib_scroll_max = 0;
     s_lib_thumb_h = 0;
@@ -2661,6 +2773,8 @@ static void library_open(void)
     s_lib_alpha_touching = false;
     s_lib_alpha_active = -1;
     s_lib_alpha_count = 0;
+    s_lib_alpha_painted = -2;
+    s_lib_spacer_h = UINT32_MAX;
 
     s_overlay = lv_obj_create(lv_scr_act());
     lv_obj_remove_style_all(s_overlay);
@@ -2727,6 +2841,8 @@ static void library_open(void)
         int y = slot * ROW_H;
         lv_obj_t *row = lv_obj_create(s_lib_list);
         s_lib_row[slot] = row;
+        s_lib_row_local[slot] = UINT32_MAX;
+        s_lib_row_style_sel[slot] = -1;
         lv_obj_remove_style_all(row);
         lv_obj_set_pos(row, 0, y);
         lv_obj_set_size(row, LIB_LIST_W, ROW_H);
