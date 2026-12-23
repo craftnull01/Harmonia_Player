@@ -75,8 +75,10 @@ static const char *TAG = "harmonia_ui";
 
 /*
  * 主屏顶栏：格式列变宽以容纳“24bit/176.4kHz”，歌曲列仍留到电量分隔线。
- * 格式与标题以 1.5 倍显示（16px→24px），底部两行（码率/采样率、TRACK）
- * 使用同一字体并共用 y=67，做到各自区域底部纵向对齐。
+ * 格式主信息以 1.5 倍显示（16px→24px）；歌名是包含任意汉字的动态正文，
+ * 必须直接用 24px NPF 全字库，不能把 16px 常用字与 24px 兜底字混排缩放。
+ * 底部两行（码率/采样率、TRACK）使用同一字体并共用 y=67，做到各自区域底部
+ * 纵向对齐。
  */
 #define TOP_FMT_X             10
 #define TOP_FMT_W             118
@@ -88,7 +90,6 @@ static const char *TAG = "harmonia_ui";
 #define TOP_INFO_MAIN_Y       32
 #define TOP_INFO_DETAIL_Y     67
 #define TOP_INFO_ZOOM         384
-#define TOP_SONG_TEXT_W       ((TOP_SONG_W * 256) / TOP_INFO_ZOOM)
 /* 14px 等宽时间数字放大 30%（256×1.30≈333），以文字中心为缩放锚点。 */
 #define TIME_FONT_ZOOM        333
 
@@ -322,6 +323,8 @@ static bool s_lib_folder_active;
 static uint32_t s_lib_folder_song_start;
 static uint32_t s_lib_folder_song_count;
 static uint32_t s_lib_first = UINT32_MAX;
+/* “全部曲目”最近一次滚动到的像素位置；切页签/筛选或重新打开时不能丢失。 */
+static int32_t s_lib_all_scroll_y;
 static bool s_lib_updating;
 static lv_obj_t *s_lib_scroll_track;
 static lv_obj_t *s_lib_scroll_thumb;
@@ -353,6 +356,8 @@ static bool s_lib_scroll_dragging;
 /* 手动浏览按约一行（居中行高 + 句间距）为一个刻度；松手后仍会保留拖动余量。 */
 #define LYR_MANUAL_STEP 50
 #define LYR_MANUAL_SLOP 4
+/* 上边缘 20% 只负责下滑关闭歌词：其余整屏区域均为手动滚屏热区。 */
+#define LYR_MANUAL_TOP_EXCLUDE (HH * 20 / 100)
 /* 播放中停手后稍候自动回到当前行；暂停时停在浏览位置，恢复播放后才重新计时。 */
 #define LYR_RESUME_DELAY_MS 1500u
 /* 歌词解析上限为每条原始行 2048 字节；合并双行再留 3 字节分隔符和结尾 NUL。 */
@@ -1367,6 +1372,7 @@ static void build_main_screen(lv_obj_t *scr)
     canvas_draw_static();
 
     const lv_font_t *f_body = harmonia_font_cjk();
+    const lv_font_t *f_title = harmonia_font_content();
     const lv_font_t *f_mono = &font_grid_mono_14;
     const lv_font_t *f_num = harmonia_font_num();
     /* 中文字体只覆盖常用字，f_body 在运行期挂了系统 NPF 兜底以容纳任意歌名。 */
@@ -1390,13 +1396,16 @@ static void build_main_screen(lv_obj_t *scr)
     lv_obj_set_style_transform_pivot_y(s_lbl_fmt_main, 0, 0);
     s_lbl_fmt_sub = label_make(s_main, TOP_FMT_X, TOP_INFO_DETAIL_Y, TOP_FMT_W, "--bit/--kHz",
                                f_mono, HC_INK, false, LV_TEXT_ALIGN_LEFT);
-    s_lbl_title = label_make(s_main, TOP_SONG_X, TOP_INFO_MAIN_Y, TOP_SONG_TEXT_W, "暂无曲目",
-                             f_body, HC_INK, false, LV_TEXT_ALIGN_LEFT);
+    /*
+     * 歌名可能包含不常用的汉字（例如 芸、桦、琪、筱、奕）。旧实现用 16px
+     * 常用字表再放大 1.5 倍，但缺字会回退到原生 24px 的 NPF 全字库并再次
+     * 被放大，导致这些字显示成 36px。这里改用原生 24px 全字库，并直接给足
+     * 232px 可见宽度，不再对歌名做 transform。
+     */
+    s_lbl_title = label_make(s_main, TOP_SONG_X, TOP_INFO_MAIN_Y, TOP_SONG_W, "暂无曲目",
+                             f_title, HC_INK, false, LV_TEXT_ALIGN_LEFT);
     lv_label_set_long_mode(s_lbl_title, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_style_anim_duration(s_lbl_title, 5200, 0);
-    lv_obj_set_style_transform_zoom(s_lbl_title, TOP_INFO_ZOOM, 0);
-    lv_obj_set_style_transform_pivot_x(s_lbl_title, 0, 0);
-    lv_obj_set_style_transform_pivot_y(s_lbl_title, 0, 0);
     s_lbl_track = label_make(s_main, TOP_SONG_X, TOP_INFO_DETAIL_Y, TOP_SONG_W, "TRACK -- / --",
                              f_mono, HC_NEAR_INK, false, LV_TEXT_ALIGN_LEFT);
     s_lbl_side_main = label_make(s_main, TOP_BAT_X, TOP_INFO_MAIN_Y, 68, "--%",
@@ -2318,9 +2327,21 @@ static void lib_refresh_rows(bool reset_scroll)
         sy = s_lib_scroll_max;
     }
     if (reset_scroll) {
-        lv_obj_scroll_to_y(s_lib_list, 0, LV_ANIM_OFF);
-        sy = 0;
-        s_lib_first = 0;
+        int32_t target_sy = 0;
+        /* 每次重新打开默认回到“全部曲目”，并恢复上次停下的滚动位置。
+         * 目录筛选页和文件夹页签都各自从顶部显示，不能污染全库的位置。 */
+        if (s_lib_tab_idx == 1u && !s_lib_folder_active) {
+            target_sy = s_lib_all_scroll_y;
+            if (target_sy < 0) {
+                target_sy = 0;
+            } else if (target_sy > s_lib_scroll_max) {
+                target_sy = s_lib_scroll_max;
+            }
+            s_lib_all_scroll_y = target_sy;
+        }
+        lv_obj_scroll_to_y(s_lib_list, target_sy, LV_ANIM_OFF);
+        sy = target_sy;
+        s_lib_first = sy > 0 ? (uint32_t)sy / ROW_H : 0u;
     } else {
         uint32_t first = sy > 0 ? (uint32_t)sy / ROW_H : 0u;
         uint32_t max_first = count > LIB_ROWS ? count - LIB_ROWS : 0u;
@@ -2328,6 +2349,9 @@ static void lib_refresh_rows(bool reset_scroll)
             first = max_first;
         }
         s_lib_first = first;
+        if (s_lib_tab_idx == 1u && !s_lib_folder_active) {
+            s_lib_all_scroll_y = sy;
+        }
     }
     uint32_t first = s_lib_first;
     uint32_t dirs = playlist_dir_count();
@@ -2630,7 +2654,6 @@ static void library_open(void)
     s_lib_tab_idx = 1;
     s_lib_folder_active = false;
     s_lib_folder_song_count = 0;
-    s_lib_first = UINT32_MAX;
     s_lib_scroll_max = 0;
     s_lib_thumb_h = 0;
     s_lib_thumb_y = 0;
@@ -3081,7 +3104,9 @@ static void lyrics_manual_drag_update(int32_t y)
     }
     int32_t count = (int32_t)lyr->count;
     int32_t delta = y - s_lyr_manual_start_y;
-    int32_t steps = delta / LYR_MANUAL_STEP;
+    /* 手指与歌词 1:1 跟手：上滑看后面的歌词（索引增大，内容上移），
+     * 下滑回看前面的歌词（索引减小，内容下移）。 */
+    int32_t steps = -delta / LYR_MANUAL_STEP;
     int32_t raw_target = s_lyr_manual_start_idx + steps;
     int32_t target = raw_target;
     if (target < 0) {
@@ -3090,7 +3115,9 @@ static void lyrics_manual_drag_update(int32_t y)
         target = count - 1;
     }
     int32_t used_steps = target - s_lyr_manual_start_idx;
-    int32_t residual = delta - used_steps * LYR_MANUAL_STEP;
+    /* 换到下一条后 target_y 已随索引移动 used_steps 个刻度，余量要以
+     * 同一方向叠加回来的手指位移为准，不能用差号抵消两次。 */
+    int32_t residual = delta + used_steps * LYR_MANUAL_STEP;
     if (raw_target != target) {
         /* 到顶/到底后只保留少量回弹余量，继续拖动不会把整块歌词拉出视口。 */
         if (residual < -30) {
@@ -3295,9 +3322,9 @@ static void gesture_cb(lv_event_t *e)
         }
         lv_point_t pt;
         lv_indev_get_point(indev, &pt);
-        /* 歌词页只有最上方窄条保留“下滑收回”；其余区域从按下起就交给手动浏览，
-         * 免得往下看前一句时误把整个歌词抽屉拉走。 */
-        if (s_page == PAGE_LYRICS && pt.y >= SHEET_BACK_HOTZONE &&
+        /* 歌词页上边缘 20% 保留给下滑关闭；其余整屏区域从按下起就交给手动浏览。
+         * 这个分界必须和手势开始阈值一致，边界外不能再改判为滚屏。 */
+        if (s_page == PAGE_LYRICS && pt.y >= LYR_MANUAL_TOP_EXCLUDE &&
             s_lyr_window_start >= 0 && s_lyr_window_count > 0u) {
             s_lyr_touch_tracking = true;
             s_lyr_touch_start = pt;
@@ -3406,20 +3433,6 @@ static void gesture_cb(lv_event_t *e)
     int adx = abs(dx);
     int ady = abs(dy);
     sheet_kind_t kind = s_sheet_drag_kind;
-
-    /* 顶部热区原本负责下滑收回；若用户从那里向上推，则改判为浏览下一页歌词。 */
-    if (!s_sheet_from_main && s_page == PAGE_LYRICS && s_sheet_armed &&
-        s_lyr_window_start >= 0 && dy < 0 && -dy >= LYR_MANUAL_SLOP && -dy > adx) {
-        s_sheet_armed = false;
-        s_sheet_back_hotzone = false;
-        s_lyr_touch_start = s_sheet_touch_start;
-        s_lyr_touch_tracking = true;
-        lyrics_manual_begin();
-        if (s_lyr_touch_dragging) {
-            lyrics_manual_drag_update(pt.y);
-        }
-        return;
-    }
 
     if (s_sheet_from_main) {
         if (s_page != PAGE_MAIN) {
