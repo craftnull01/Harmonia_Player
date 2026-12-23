@@ -1201,12 +1201,25 @@
 - **真实触摸回归**：通过 LVGL 指针 indev 从 (180,340) 上滑到 (180,100)，日志显示 `sy=255, first=4, refresh=13, bind=4`，槽位重排后仍正常渲染；调用返回关闭曲库后重新进入，`sy=255, first=4, saved=255`，等待 500ms 后位置不变。正式 release 启动到 `App started`，无 Guru/panic/WDT/assert。
 - **本轮产物**：`build/release/Harmonia_Player.bin` 3,962,048 B（0x3C74C0，app 分区余 0x38B40 / 6%），SHA256 `223CD817B466601D46CFF48FFABFBBC6C2DB82C7B17E4AF55AA1CA17507DF141`；16 MiB 完整固件 `dist/Harmonia_Player_release_full.bin` 的 SHA256 为 `7DFE1B5071A1143549E91107FF392D2896EDE0177A9174667E469E538E7D685E`（打包器 9 项校验全部 OK）。
 
-## 待机表盘“黑胶唱机”风格（2026-12-23）
+## 待机表盘“黑胶唱机”风格（2026-12-23 初版，已被下节二次改版替代）
 
 按用户提供的参考图新增第三套待机表盘，放在“设置 → 主题·时钟 → 待机时钟风格”列表第一位；旧三套 EVA 绘制路径不重排，只为新风格单独创建覆盖层和动态标签。
+
+> 本节保留初版交付记录。随后用户提出二轮改版（固定不轮换、黑盘放大、秒/分/时动态指示、精简文字、日期放大），当前行为与产物以下一节为准。
 
 - **列表顺序与持久化**：新增 `watchface_style_t`（0=黑胶唱机、1=标准作战、2=初号机觉醒）；`watchface_get_style()` / `watchface_set_style()` 作为统一接口，设置列表和锁屏点击共用。设置页列表 `k_clock_names[]` 顺序为 `黑胶唱机 / 标准作战 / 初号机觉醒`，选中写 `clkstyle2`。为不改变老用户升级后的表盘，`config_store_init()` 优先读 `clkstyle2`，没有时把旧 `clkstyle` 的 0→1、1→2，并写回新键；全新设备没有旧键时默认 0（黑胶唱机）。旧 `watchface_get_awake_style()`、`watchface_set_awake_style()` 与旧 config API 保留，两态语义映射到 1/2。
 - **锁屏点击**：`wf_screen_click_cb()` 按 0→1→2→0 循环并写回配置，低电量紧急态仍不参与切换；`wf_update_mode()` 在非紧急时按用户选择进入黑胶/标准/觉醒，电量恢复后回到用户选择。`wf_do_lock()` 与每秒状态刷新同步刷新新表盘，锁屏后无操作计时/双键解锁/上键长按关机路径不变。
 - **画面实现**：`main/ui/watchface_standby_bg.c/.h` 是由参考图去除动态字改绘的 460×460 无字 JPEG 底图（暖纸底、黑色唱盘、环形刻度、9 点方向橙色点、底部 `SWIPE DOWN / TAP TO EXIT` 提示）；`main/core/fonts/standby_fonts/` 是 Montserrat 位图字体（Bold 48px 时间、Medium 12px 小字，C 数组，已加入 `MAIN_SRCS_SHARED`）。新层 `s_stb_root` 含时间、日期、VOL、GAIN、BAT、KHZ 七个动态标签：时间随原 50ms tick 更新，其余随原每秒状态刷新更新；RTC 无效时显示占位符。低电紧急态仍隐藏新层并显示既有紧急表盘。
 - **验证**：仅 release，临时无头 LVGL 探针注入触摸并读 `lv_snapshot`（交付前已移除，`CONFIG_LV_USE_SNAPSHOT` 已恢复关闭）。实测设置根进入主题页 → 点“待机时钟风格”弹窗，截图顺序为 `黑胶唱机`（第一项）/`标准作战`（橙色当前）/`初号机觉醒`；当时原选择为1，点第一项后 `watchface_get_style()=0`、主题页显示“黑胶唱机”。调用原锁屏入口后 `locked=1 style=0`，截图显示纸色黑盘、中央 `20:39` / `2026 - 12 - 23`、左下 `VOL 52` / `GAIN 0.5V`、右下 `BAT 100%` / `44.1KHZ`。连续轻点表盘三次日志依次 style=1/awake=0 → style=2/awake=1 → style=0/awake=0，循环符合列表顺序；随后恢复原设备选择 style=1。正式固件重新构建并烧录后启动到 `App started`，无 Guru/panic/WDT/assert。`使用说明和注意事项.md` 的待机时钟章节、快捷入口、锁屏说明与 Q&A 已同步更新，并补充风格选择列表及黑胶唱机表盘截图。
 - **产物**：`build/release/Harmonia_Player.bin` 3,997,440 B（0x3CFF00，app 分区余 0x30100 / 5%），SHA256 `E723A01B6BAC7D3AE806F0D799E19BF812B7E0D8CE0A88625752F4815D4F979A`；16 MiB 完整固件 `dist/Harmonia_Player_release_full.bin`，SHA256 `2AB6D96EBB091C35E8ABFBB9122317E7F1837437E1D969EDC0A0C7114C993DA2`，打包器 9 项检查全部 `[OK]`。
+
+## 待机表盘“黑胶唱机”二次改版（2026-12-23 晚）
+
+用户 m16694 对初版截图提出五项修改，均已实施并在真机快照探针下验收：
+
+- **不参与轮换**：`wf_screen_click_cb()` 在 `WATCHFACE_STYLE_STANDBY` 时直接返回，不改样式也不写配置；另两套仍点击互切（1↔2）。设置页列表顺序与 `clkstyle2` 持久化不变，显式选择仍可进入/离开黑胶唱机；低电量紧急表盘优先级不变。
+- **放大黑盘与时间**：`tools/make_standby_watchface_bg.py` 重新生成 460×460 无字底图，圆心(230,230)，黑盘半径 99→124（对齐初版第一细环位置）；时间字体重新生成 `font_standby_time.c` 为 Montserrat Bold 60px（初版 48px，1.25 倍等比例），居中 y=195；日期字体 `font_standby_small.c` Medium 12px（初版 10px，+20%），居中 y=248。两字体保留工程需要的 `#include "lvgl.h"`。
+- **同心仪表**：纸面/微颗粒暖纸底保持原风格；盘外保留两圈细环，内环半径 151px=秒，小橙点直径 8px；外环半径 177px=分，橙点直径 11px，位置按“分+秒/60”平滑前进。最外为 12 枚动态小时大刻度（半径 190–214px、线宽 4px），由 `watchface.c` 叠在底图的 48 枚浅灰分钟细纹上；仅当前小时（24 小时制取 `%12`，12 点为 0 位）的大刻度为橙色 `#EB4C1E`，其余为墨黑 `#171614`。RTC 尚未读到时隐藏两个橙点、全部大刻度黑色，不显示假位置。刷新入口为秒级 `wf_refresh_time_labels()` → `wf_stb_refresh_dial()`。
+- **文字精简**：删除中央黑盘上方固定 `STANDBY · 01`、底部左侧 `VOL/GAIN`、中间提示及右侧 `BAT/采样率`，不再创建/刷新四个底部标签和旧 `wf_refresh_standby_status()`；中央只保留时间与日期。底图重新生成，不再烘焙旧圈、橙点和大刻度。
+- **验证（临时 LVGL 快照+虚拟触摸探针，验收后源码钩子已移除，`CONFIG_LV_USE_SNAPSHOT` 已恢复关闭）**：锁定黑胶机后两张相隔约23秒的截图 `22:11`、`2026 - 12 - 23`；秒点 `(318,352)→(82,198)` 对应约24秒→47秒沿内环顺时针走，大分点 `(395,165)→(397,171)` 随秒平滑转动，外圈分点直径实测 11px（97 个橙色像素）、内圈秒点 8px（45 个橙色像素）；22 点对应左上 10 点方向大刻度橙色且其余 11 枚为黑。截图确认无顶部/底部文案、时间和日期分别放大到 60px/12px。点击黑胶机后 `style=0 locked=1` 不变；切到标准后点击变 `style=2`，再点击回 `style=1`，均锁定并保持；最后恢复原选择 0 并解锁，探针日志 `@@BF_DONE`。正式 release 移除探针重编、烧录 COM3，串口启动到 `App started`，无 Guru/panic/WDT/assert。
+- **产物**：`build/release/Harmonia_Player.bin` 4,009,936 B（app 分区余约 4%），SHA256 `4C438685580C24EC6BE7B42C7AC46A0D564AF7225D4C1AA64CF5A2B31F87A67F`；16 MiB 完整固件 `dist/Harmonia_Player_release_full.bin`，SHA256 `ba9c477f058a5819c07930d96098d3dfffcbe3436cd1c3db9fed9f65fe546d34`，打包器 9 项检查全部 `[OK]`。`使用说明和注意事项.md` 的待机时钟、锁屏、常见问题和表盘截图已同步更新。

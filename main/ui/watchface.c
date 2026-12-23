@@ -14,8 +14,9 @@
  *     系统字体与显示名规则）与双通道示波器；
  *   - 底图上的幽灵 88:88 是暗色轮廓；用黑色小矩形盖掉后按实际标签几何重画
  *     暗色 "88:88" + 亮色时间，避免旧底图数字与新字体错位；
- *   - 点击屏幕只在标准作战态与初号机觉醒态之间切换；低电量（<20%）且未插电/
- *     未充电时自动切到紧急事态，电量恢复后回到用户选中的作战/觉醒态；
+ *   - 黑胶唱机是独立固定表盘，不参与点击轮换；其余两套 EVA 表盘在点击时
+ *     互相切换；低电量（<20%）且未插电/未充电时自动切到紧急事态，电量恢复后
+ *     回到用户选中的样式；
  *   - 时间/电量来自 PCF85063A RTC 与 AXP2101，歌名来自 player_controller，
  *     波形来自 QMI8658 合加速度；IMU 不存在时降级为静止正弦波。
  *
@@ -83,10 +84,24 @@ LV_FONT_DECLARE(font_standby_small);
 #define WF_BG_W 460
 #define WF_BG_H 460
 #define WF_WAVE_POINTS 60
-/* 新增黑胶唱机表盘：纸张底、墨盘、暖白大时间与深灰小字，来自用户参考图。 */
+/* 黑胶唱机表盘：纸张底、墨盘、暖白大时间与橙/黑仪表指示，来自用户参考图。 */
 #define WF_STB_PAPER       0xE8E6E2u
 #define WF_STB_TIME_COLOR  0xE9E7E3u
-#define WF_STB_SMALL_COLOR 0x716D67u
+#define WF_STB_ORANGE_COLOR 0xEB4C1Eu
+#define WF_STB_HOUR_COLOR   0x171614u
+/* 与 tools/make_standby_watchface_bg.py 的同心圆几何保持一致。黑盘半径放大
+   到旧版第一圈的 124px 后，外露的两圈分别承载秒点和分点，最外为小时刻度。 */
+#define WF_STB_CENTER_X 230
+#define WF_STB_CENTER_Y 230
+#define WF_STB_SECOND_R 151.0f
+#define WF_STB_MINUTE_R 177.0f
+#define WF_STB_HOUR_INNER_R 190.0f
+#define WF_STB_HOUR_OUTER_R 214.0f
+#define WF_STB_HOUR_TICK_WIDTH 4
+#define WF_STB_SECOND_DOT_D 8
+#define WF_STB_MINUTE_DOT_D 11
+#define WF_STB_HOUR_COUNT 12
+#define WF_STB_PI 3.14159265f
 /* 与 now_playing.c 的 NP_TITLE_SCALE 保持一致：系统 24px 字体放大 140% */
 #define WF_SONG_TITLE_SCALE 358u
 
@@ -232,10 +247,11 @@ static lv_obj_t *s_stb_root;
 static lv_obj_t *s_stb_img_bg;
 static lv_obj_t *s_stb_lbl_time;
 static lv_obj_t *s_stb_lbl_date;
-static lv_obj_t *s_stb_lbl_vol;
-static lv_obj_t *s_stb_lbl_gain;
-static lv_obj_t *s_stb_lbl_batt;
-static lv_obj_t *s_stb_lbl_rate;
+static lv_obj_t *s_stb_hour_ticks[WF_STB_HOUR_COUNT];
+static lv_point_precise_t s_stb_hour_points[WF_STB_HOUR_COUNT][2];
+static lv_obj_t *s_stb_second_dot;
+static lv_obj_t *s_stb_minute_dot;
+static int8_t s_stb_active_hour_tick = -1;
 
 /* 四张底图解码结果（静态描述符，像素缓冲在 PSRAM） */
 static lv_image_dsc_t s_bg_dsc[WF_MODE_COUNT];
@@ -311,8 +327,8 @@ static void wf_create_mask(lv_obj_t *parent, lv_obj_t **out)
     *out = m;
 }
 
-/* 黑胶唱机表盘的小号数据标签。字号来自 Montserrat Medium 10px，
-   在 460 屏上保持参考图的细字层次；全部挂在独立覆盖层上。 */
+/* 黑胶唱机表盘文字。时间使用 Montserrat Bold 60px，日期使用 Medium 12px；
+   全部挂在独立覆盖层上，避免影响旧三套 EVA 表盘的字体和坐标。 */
 static lv_obj_t *wf_stb_label(lv_obj_t *parent, const lv_font_t *font,
                               uint32_t color, int x, int y, int w,
                               lv_text_align_t align, const char *text,
@@ -328,6 +344,74 @@ static lv_obj_t *wf_stb_label(lv_obj_t *parent, const lv_font_t *font,
     lv_label_set_text(lbl, text);
     wf_make_passive(lbl);
     return lbl;
+}
+
+static lv_obj_t *wf_stb_create_dot(lv_obj_t *parent, int diameter)
+{
+    lv_obj_t *dot = lv_obj_create(parent);
+    lv_obj_set_size(dot, diameter, diameter);
+    lv_obj_set_style_bg_color(dot, lv_color_hex(WF_STB_ORANGE_COLOR), 0);
+    lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(dot, 0, 0);
+    lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_all(dot, 0, 0);
+    lv_obj_set_style_outline_width(dot, 0, 0);
+    lv_obj_set_style_shadow_width(dot, 0, 0);
+    lv_obj_add_flag(dot, LV_OBJ_FLAG_HIDDEN); /* RTC 尚未读到时先不显示假位置 */
+    wf_make_passive(dot);
+    return dot;
+}
+
+/* 零度在 12 点方向，顺时针；先算圆心再扣半边长，保证点中心落在细圆环上。 */
+static void wf_stb_place_dot(lv_obj_t *dot, float angle_deg, float radius,
+                             int diameter)
+{
+    const float rad = angle_deg * WF_STB_PI / 180.0f;
+    const int32_t cx = (int32_t)lroundf((float)WF_STB_CENTER_X
+                                        + sinf(rad) * radius);
+    const int32_t cy = (int32_t)lroundf((float)WF_STB_CENTER_Y
+                                        - cosf(rad) * radius);
+    lv_obj_set_pos(dot, cx - diameter / 2, cy - diameter / 2);
+}
+
+/* 黑胶唱机动态指针：内细环=秒，外细环=分，最外 12 枚大刻度=时。
+   分针按“分+秒/60”连续前进；秒点每秒走 6°；只有当前小时的大刻度为橙。 */
+static void wf_stb_refresh_dial(void)
+{
+    if (s_stb_second_dot == NULL || s_stb_minute_dot == NULL) {
+        return;
+    }
+    if (!s_rtc_ok) {
+        lv_obj_add_flag(s_stb_second_dot, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_stb_minute_dot, LV_OBJ_FLAG_HIDDEN);
+        if (s_stb_active_hour_tick != -1) {
+            for (int i = 0; i < WF_STB_HOUR_COUNT; ++i) {
+                lv_obj_set_style_line_color(s_stb_hour_ticks[i],
+                                            lv_color_hex(WF_STB_HOUR_COLOR), 0);
+            }
+            s_stb_active_hour_tick = -1;
+        }
+        return;
+    }
+
+    lv_obj_remove_flag(s_stb_second_dot, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(s_stb_minute_dot, LV_OBJ_FLAG_HIDDEN);
+    wf_stb_place_dot(s_stb_second_dot, (float)(s_sec % 60u) * 6.0f,
+                     WF_STB_SECOND_R, WF_STB_SECOND_DOT_D);
+    const float minute_pos = (float)(s_min % 60u) + (float)(s_sec % 60u) / 60.0f;
+    wf_stb_place_dot(s_stb_minute_dot, minute_pos * 6.0f,
+                     WF_STB_MINUTE_R, WF_STB_MINUTE_DOT_D);
+
+    const int8_t active = (int8_t)(s_hour % 12u);
+    if (active != s_stb_active_hour_tick) {
+        for (int i = 0; i < WF_STB_HOUR_COUNT; ++i) {
+            lv_obj_set_style_line_color(s_stb_hour_ticks[i],
+                                        lv_color_hex(i == active
+                                                     ? WF_STB_ORANGE_COLOR
+                                                     : WF_STB_HOUR_COLOR), 0);
+        }
+        s_stb_active_hour_tick = active;
+    }
 }
 
 /* 参考图「黑胶唱机」表盘：不重新布局旧三套 EVA 界面，单独建一层不透明
@@ -355,27 +439,43 @@ static void wf_create_standby_ui(void)
     lv_obj_add_flag(s_stb_img_bg, LV_OBJ_FLAG_HIDDEN);
     wf_make_passive(s_stb_img_bg);
 
-    /* 黑盘内三行：顶部 STAND-BY 固定字在底图中，这里叠动态时间与日期。 */
+    /* 小时主刻度由 RTC 着色：非当前小时为墨色，当前小时为橙色。
+       它们位于烘焙底图之上，与底图里 48 枚浅灰分钟细纹共同构成时标圈。 */
+    for (int i = 0; i < WF_STB_HOUR_COUNT; ++i) {
+        const float rad = (float)i * 2.0f * WF_STB_PI / (float)WF_STB_HOUR_COUNT;
+        const float s = sinf(rad);
+        const float c = cosf(rad);
+        s_stb_hour_points[i][0].x = (lv_value_precise_t)lroundf(
+            (float)WF_STB_CENTER_X + s * WF_STB_HOUR_INNER_R);
+        s_stb_hour_points[i][0].y = (lv_value_precise_t)lroundf(
+            (float)WF_STB_CENTER_Y - c * WF_STB_HOUR_INNER_R);
+        s_stb_hour_points[i][1].x = (lv_value_precise_t)lroundf(
+            (float)WF_STB_CENTER_X + s * WF_STB_HOUR_OUTER_R);
+        s_stb_hour_points[i][1].y = (lv_value_precise_t)lroundf(
+            (float)WF_STB_CENTER_Y - c * WF_STB_HOUR_OUTER_R);
+
+        lv_obj_t *tick = lv_line_create(s_stb_root);
+        lv_obj_set_pos(tick, 0, 0);
+        lv_obj_set_size(tick, WF_BG_W, WF_BG_H);
+        lv_line_set_points(tick, s_stb_hour_points[i], 2);
+        lv_obj_set_style_line_width(tick, WF_STB_HOUR_TICK_WIDTH, 0);
+        lv_obj_set_style_line_rounded(tick, true, 0);
+        lv_obj_set_style_line_color(tick, lv_color_hex(WF_STB_HOUR_COLOR), 0);
+        wf_make_passive(tick);
+        s_stb_hour_ticks[i] = tick;
+    }
+
+    /* 第一圈细环走秒点，第二圈细环走略大的分点。 */
+    s_stb_second_dot = wf_stb_create_dot(s_stb_root, WF_STB_SECOND_DOT_D);
+    s_stb_minute_dot = wf_stb_create_dot(s_stb_root, WF_STB_MINUTE_DOT_D);
+
+    /* 黑盘内仅保留时间与日期两行，去掉旧顶部小字和底角四组状态文字。 */
     s_stb_lbl_time = wf_stb_label(s_stb_root, &font_standby_time,
-                                  WF_STB_TIME_COLOR, 0, 196, WF_BG_W,
+                                  WF_STB_TIME_COLOR, 0, 195, WF_BG_W,
                                   LV_TEXT_ALIGN_CENTER, "--:--", 0);
     s_stb_lbl_date = wf_stb_label(s_stb_root, &font_standby_small,
-                                  0x8A8680u, 0, 244, WF_BG_W,
+                                  0x8A8680u, 0, 248, WF_BG_W,
                                   LV_TEXT_ALIGN_CENTER, "---- - -- - --", 0);
-
-    /* 底部左右两组小字：左为音量/增益，右为电量/当前音频采样率。 */
-    s_stb_lbl_vol = wf_stb_label(s_stb_root, &font_standby_small,
-                                 WF_STB_SMALL_COLOR, 10, 391, 180,
-                                 LV_TEXT_ALIGN_LEFT, "VOL --", 1);
-    s_stb_lbl_gain = wf_stb_label(s_stb_root, &font_standby_small,
-                                  WF_STB_SMALL_COLOR, 10, 407, 180,
-                                  LV_TEXT_ALIGN_LEFT, "GAIN 1.0V", 1);
-    s_stb_lbl_batt = wf_stb_label(s_stb_root, &font_standby_small,
-                                  WF_STB_SMALL_COLOR, 280, 391, 162,
-                                  LV_TEXT_ALIGN_RIGHT, "BAT --%", 1);
-    s_stb_lbl_rate = wf_stb_label(s_stb_root, &font_standby_small,
-                                  WF_STB_SMALL_COLOR, 280, 407, 162,
-                                  LV_TEXT_ALIGN_RIGHT, "--.-KHZ", 1);
 
     lv_obj_add_flag(s_stb_root, LV_OBJ_FLAG_HIDDEN);
 }
@@ -500,8 +600,9 @@ static void wf_update_mode(void)
     }
 }
 
-/* 点击表盘：按设置列表顺序循环三套待机时钟（黑胶唱机→标准作战→初号机
-   觉醒）；低电量警报态由电量决定，不参与手动切换。 */
+/* 点击表盘只在两套 EVA 表盘之间切换（标准作战↔初号机觉醒）。黑胶唱机是
+   独立固定风格，不参与轮换；设置页仍可显式选择任意一种。低电量警报态
+   由电量决定，不参与手动切换。 */
 static void wf_screen_click_cb(lv_event_t *e)
 {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) {
@@ -510,7 +611,12 @@ static void wf_screen_click_cb(lv_event_t *e)
     if (s_batt_ok && s_batt_percent < 20 && !s_batt_external) {
         return;
     }
-    s_clock_style = (uint8_t)((s_clock_style + 1u) % WATCHFACE_STYLE_COUNT);
+    if (s_clock_style == WATCHFACE_STYLE_STANDBY) {
+        return;
+    }
+    s_clock_style = (s_clock_style == WATCHFACE_STYLE_AWAKENING)
+                        ? WATCHFACE_STYLE_NORMAL
+                        : WATCHFACE_STYLE_AWAKENING;
     config_store_set_clock_style_v2(s_clock_style);
     wf_update_mode();
     if (s_mode != WF_MODE_EMERGENCY) {
@@ -633,36 +739,7 @@ static void wf_refresh_time_labels(void)
         snprintf(buf, sizeof(buf), "---- - -- - --");
     }
     wf_set_label_text_if_changed(s_stb_lbl_date, buf);
-}
-
-/* 黑胶唱机表盘底部状态：音量百分比、耳机增益、电量、当前采样率。 */
-static void wf_refresh_standby_status(void)
-{
-    char buf[32];
-    const uint8_t vol = audio_volume_level_to_percent(audio_get_volume_level());
-    snprintf(buf, sizeof(buf), "VOL %u", (unsigned)vol);
-    wf_set_label_text_if_changed(s_stb_lbl_vol, buf);
-
-    uint8_t gain = config_store_get_hp_gain();
-    snprintf(buf, sizeof(buf), "GAIN %s",
-             gain == 0 ? "0.5V" : (gain == 1 ? "1.0V" : "1.73V"));
-    wf_set_label_text_if_changed(s_stb_lbl_gain, buf);
-
-    if (s_batt_ok) {
-        snprintf(buf, sizeof(buf), "BAT %u%%", (unsigned)s_batt_percent);
-    } else {
-        snprintf(buf, sizeof(buf), "BAT --%%");
-    }
-    wf_set_label_text_if_changed(s_stb_lbl_batt, buf);
-
-    const uint32_t rate = mp3_player_get_sample_rate();
-    if (rate != 0) {
-        snprintf(buf, sizeof(buf), "%u.%uKHZ", (unsigned)(rate / 1000u),
-                 (unsigned)((rate % 1000u) / 100u));
-    } else {
-        snprintf(buf, sizeof(buf), "--.-KHZ");
-    }
-    wf_set_label_text_if_changed(s_stb_lbl_rate, buf);
+    wf_stb_refresh_dial();
 }
 
 static void wf_refresh_battery(void)
@@ -828,7 +905,6 @@ static void wf_do_lock(void)
     s_mode = WF_MODE_NORMAL;
     wf_apply_mode();
     wf_refresh_battery();       /* 低电量时这里会切到 EMERGENCY */
-    wf_refresh_standby_status();
 
     wf_refresh_music();
 
@@ -891,7 +967,6 @@ static void wf_tick_cb(lv_timer_t *timer)
     }
     if (s_tick_count % WF_BATT_REFRESH_TICKS == 0) {
         wf_refresh_battery();
-        wf_refresh_standby_status();
     }
     if (s_tick_count % WF_MUSIC_REFRESH_TICKS == 0) {
         wf_refresh_music();
