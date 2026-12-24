@@ -1243,3 +1243,11 @@
 - 临时探针只用于 release 调试：`CONFIG_LV_USE_SNAPSHOT=y` + 内嵌 `build/recorder_probe.inc`（无头 LVGL 定序点击 + 帧缓冲 RLE 回传）。交付前全部移除/关闭，`main/idfc_quickconfig.h` 恢复全 0（直接 `idf.py` 构建需要该被 gitignore 的默认头，不能删除）。
 - 真机覆盖：飞地入口在 USB 存储下且三行说明不重叠；首次录音自动建 `record/`，约 17～20 秒录音文件头/大小正常且含非零采集样本；暂停不增加文件大小、续录继续增长；停止回显 `录音已保存`；录中返回自动保存后回飞地并刷新列表；重启后列表与回放仍可用；回放位置前进、暂停保持、继续、拖到 3 秒后位置回跳并继续到自然结束，自动停止后 UI/后端同步回空闲；列表点播、删除成功 Toast、录音中禁止删除 Toast 均验证。另验证了 `record` 不存在时自动创建，以及已有非本固件文件名不会被误删。
 - **最终产物**：`build/release/Harmonia_Player.bin` 4,039,440 B（0x3DA310，app 分区余 154,864 B / 4%），SHA256 `2F85819A6F59BBFDAAE253E1E5E1A8DE19BF85DDE82F18551D39E4D5175070FC`；16 MiB 完整固件 `dist/Harmonia_Player_release_full.bin`，SHA256 `2eb461444cc3fd62ba0688f8d014a9c327d9b87aeb0144a8ccb6cddc3b07ddfb`，打包器 9 项检查全部 `[OK]`。最终 release 无临时快照/探针，烧录 COM3 启动到 `App started`，无 Guru/panic/WDT/assert；交付前已清理 SD 卡 `record/` 中本轮的全部测试录音。
+
+## 录音机入口图标更新与 3.1.1（2026-12-24）
+
+- 用户最终选定的参考图是透明底黑色圆角录音机线稿（512×512 RGBA；有效 alpha 外接框 416×374，两个并排圆环在底部连成一体），不再采用上一版重绘的麦克风。原图保存在 `tools/recorder_icon_reference.png`；`tools/make_recorder_icon.py` 取参考 alpha、裁去透明留白并缩放到 38×34，染成强调橙 `#F74D19`，生成 `ui/recorder_icon.c/.h`（LVGL ARGB8888 直通 alpha，直通 4 字节像素序 B,G,R,A）。
+- `inner_world_ui.c` 的录音机行仍由 `iw_home_row_add()` 创建，但图标改用 `lv_image`（`recorder_icon`，38×34），位置 `(16,23)`，与三行工作模式文字整体居中；其它两行继续用 Montserrat 字体符号。图标是编译进固件的静态位图，不依赖系统符号字体，也不增加运行时文件读取。
+- 以临时 LVGL 快照（`recorder_icon_probe.inc`、`CONFIG_LV_USE_SNAPSHOT=y`、`QCONF_BOOT_TO_INNER=1` 直接进安全飞地）在 COM3 实机验证入口显示：`build/recorder_icon2_shots/recorder_icon.png` 可见暖纸安全飞地三行入口及新橙色图标，无文字遮挡、无缺字。旧版麦克风截图已被覆盖；验收后移除探针钩子，关闭快照并恢复 quickconfig 全 0。
+- **3.1.1 发版**：`main/Kconfig.projbuild` 的 `FIRMWARE_VERSION_STRING`、根 `CMakeLists.txt` 的 `PROJECT_VER`、根 `sdkconfig` 的版本与 README/使用说明均更新为 `3.1.1`；旧版 `RELEASE_NOTES_3.1_release.md` 保留为历史发布记录，新建 `RELEASE_NOTES_3.1.1.md`。`docs/manual/images/enclave_home.png` 已替换为新版入口图；使用说明对应录音机条目已注明橙色圆角线稿图标。
+- **最终验证与产物**：release 重新配置并构建，应用体积 0x3DB7E0（4,044,768 B，app 分区余 4%，只有 app 接近满容量的常规提示）；`Harmonia_Player.bin` SHA256 `50BC4CA85D43EA48995809F51D366A5E41E58504FCBC976A6698C53632E4CA6F`。应用经 COM3 实机烧录，串口启动日志显示 `App version: 3.1.1` 并到达 `App started`，无 panic/WDT/assert。`tools/make_full_firmware.py` 全量打包通过 9 项 `[OK]` 校验；`dist/Harmonia_Player_release_full.bin` 16,777,216 B，SHA256 `FA5ACC83B1886223944B532EE2207F75CF31C3923BFB92BE04E2C0DF8D404339`。

@@ -175,6 +175,7 @@ set(MAIN_SRCS_SYNC
     "core/system/usb_trace.c"         # USB 事件轨迹（RTC 内存，quickconfig USB_TRACE）
     "core/hardware/audio/harmonia_recorder.c"  # 飞地录音机：PDM 采集、ADPCM WAV 与本地回放
     "ui/inner_world_ui.c"             # 两页骨架：状态栏 + 九宫格 + 模式管理
+    "ui/recorder_icon.c"              # 录音机入口的橙色圆角线稿（38×34 ARGB8888）
     "ui/harmonia_recorder_ui.c"       # 录音机全屏界面：录音/回放/列表
     "ui/inner_world_play.c")          # 第 2 页：DAC 模式的播放界面
 

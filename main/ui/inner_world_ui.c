@@ -16,6 +16,7 @@
 #include "ui/harmonia_recorder_ui.h"
 #include "ui/harmonia_settings.h"
 #include "ui/inner_world_play.h"
+#include "ui/recorder_icon.h"
 #include "ui/toast.h"
 
 #include "esp_log.h"
@@ -406,7 +407,19 @@ static void iw_home_row_add(iw_cell_id_t id, int y, const char *icon,
     lv_obj_add_event_cb(row, iw_cell_click_cb, LV_EVENT_CLICKED,
                         (void *)(intptr_t)id);
 
-    iw_label(row, 20, 25, 34, icon, &lv_font_montserrat_24, 3, LV_TEXT_ALIGN_LEFT);
+    if (id == IW_CELL_RECORDER) {
+        /* 录音机使用按最新参考图生成的橙色线稿；它与其余两行的字体符号
+           视觉重量一致，但不依赖系统字体是否带录音/磁带字形。 38×34
+           的图标放在前三行符号所在的同一列，并与两行文字整体垂直居中。 */
+        lv_obj_t *rec_icon = lv_image_create(row);
+        lv_obj_remove_style_all(rec_icon);
+        lv_image_set_src(rec_icon, &recorder_icon);
+        lv_obj_set_pos(rec_icon, 16, 23);
+        lv_obj_remove_flag(rec_icon, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(rec_icon, LV_OBJ_FLAG_SCROLLABLE);
+    } else {
+        iw_label(row, 20, 25, 34, icon, &lv_font_montserrat_24, 3, LV_TEXT_ALIGN_LEFT);
+    }
     lv_obj_t *name = iw_label(row, 62, 12, 330, title,
                               harmonia_font_cjk(), 2, LV_TEXT_ALIGN_LEFT);
     iw_scale_item_label(name, false);
@@ -756,7 +769,7 @@ static void iw_grid_page_create(void)
                     "将本机作为电脑的外置 USB 声卡播放音乐");
     iw_home_row_add(IW_CELL_USB_MSC, 202, LV_SYMBOL_USB, "USB存储",
                     "把存储卡作为 U 盘连接电脑，传输歌曲文件");
-    iw_home_row_add(IW_CELL_RECORDER, 286, LV_SYMBOL_BULLET, "录音机",
+    iw_home_row_add(IW_CELL_RECORDER, 286, NULL, "录音机",
                     "录制语音备忘，支持暂停、回放与管理列表");
 
     iw_label(s_grid_page, 20, 378, 420,
