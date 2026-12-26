@@ -6,10 +6,6 @@
  * 最下方追加"开发者选项"入口子页（同样懒加载，见本片段 dev_page_build），
  * 内含性能监视（FPS/CPU，立即生效）与触摸测试白点（重启生效）开关。
  *
- * ⚠ 2026-12-12 用户要求删掉两项：「FakePodNanoNightPlayer / 基于 NightPlayer
- *   的第三方固件」说明行、以及「贡献者列表」入口（settings_page_contributors.c
- *   已一并删除）。
- *
  * ⚠ 本文件是 unity build 片段：不要加进 main/CMakeLists.txt。
  */
 
@@ -146,8 +142,7 @@ static void about_license_row_cb(lv_event_t *e)
 }
 
 /* 关于子页：固件版本 + 第三方组件弹窗入口。
-   最下方追加"开发者选项"入口子页（懒加载，见 dev_page_build）。
-   ⚠ 2026-12-12 起不再显示"基于 NightPlayer 的第三方固件"说明与贡献者列表。 */
+   最下方追加"开发者选项"入口子页（懒加载，见 dev_page_build）。 */
 static lv_obj_t *about_page_build(void)
 {
     if (s_about_page != NULL) {

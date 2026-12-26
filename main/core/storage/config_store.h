@@ -43,7 +43,7 @@ extern "C" {
  *     支持跨零点：start < end 时是 [start, end)，start > end 时是
  *     [start, 24) ∪ [0, end)（例：22 → 6 表示 22:00~05:59）。
  *   - 睡眠定时清醒感知 sleep_awake（bool，默认开）：睡眠定时开启期间，切歌/
- *     播放控制/点歌等用户动作按 NightPlayer 算法折算加时（见 core/utils/
+ *     播放控制/点歌等用户动作按清醒感知规则折算加时（见 core/utils/
  *     sleep_timer；音量调节不再加时）
  *   - 自动息屏超时 screen_off_s（秒，默认 30）：亮屏状态无操作（按键/触摸）
  *     超过该时长后自动息屏（见 core/utils/power_service），设置页可调。
@@ -122,8 +122,8 @@ extern "C" {
  *   - 上次播放位置（歌曲全局下标 + 秒），由 player_controller 在暂停/切歌/
  *     关机时保存，开机读取跳转恢复
  *   - 记住播放位置 remember_pos（bool，默认**关**，2026-11 新增）：设置菜单 →
- *     「播放设置」切换。关时只恢复上次歌曲、从开头播（NightPlayer 原行为）；
- *     开时同时保存/恢复该曲的秒数位置（全局键 rememberpos，不进配置槽位）。
+ *     「播放设置」切换。关时只恢复上次歌曲、从开头播；开时同时保存/恢复该曲的
+ *     秒数位置（全局键 rememberpos，不进配置槽位）。
  *   - 进度条模式 seek_mode（u8，默认 0 = 绝对定位，2026-11 新增）：设置菜单 →
  *     「播放设置」→「进度条模式」切换。0 = 按点定位；1 = 相对定位（按手指
  *     位移改变位置，一屏 = 2 分钟）。全局键 seekmode，不进配置槽位。
@@ -134,9 +134,9 @@ extern "C" {
  *     是因为部分机器插座的生产公差较大，检测可能不可靠。全局键 hpdetect，
  *     不进配置槽位。
  *
- * ⚠ NightPlayer 原版机制：只记忆"当前歌曲"，不记忆秒数位置——pos_s 恒为 0，
- * 开机从歌曲开头开始（避免恢复播放位置带来的复杂度/体验差异）。
- * 2026-11 起该行为由「记住播放位置」开关控制（默认仍关 = 原行为）。
+ * ⚠ 默认只记忆"当前歌曲"，不记忆秒数位置——pos_s 恒为 0，开机从歌曲开头
+ * 开始。2026-11 起该行为由「记住播放位置」开关控制
+ * （默认仍关：只恢复歌曲、从开头播放）。
  *
  * ---------- 活跃配置 blob（旧版「配置插槽」的兼容存储格式） ----------
  * 音量 / 循环模式 / 随机开关 + 随机位置 / EQ 预设 / 当前列表与歌曲这几类
@@ -194,7 +194,7 @@ extern "C" {
 #define CONFIG_STORE_SLEEP_AUTO_OFF_DEFAULT 0u  /* 开机默认不自动开启睡眠定时 */
 #define CONFIG_STORE_SLEEP_RANGE_START_DEFAULT 22u  /* 时间段默认 22:00 */
 #define CONFIG_STORE_SLEEP_RANGE_END_DEFAULT    6u  /* 时间段默认到 06:00（跨零点） */
-#define CONFIG_STORE_SLEEP_AWAKE_DEFAULT 1u   /* 睡眠清醒感知默认开启（NightPlayer 行为） */
+#define CONFIG_STORE_SLEEP_AWAKE_DEFAULT 1u   /* 睡眠清醒感知默认开启 */
 #define CONFIG_STORE_SCREEN_OFF_DEFAULT 30u  /* 自动息屏超时默认 30 秒 */
 #define CONFIG_STORE_LYRICS_TIMEOUT_DEFAULT 600u  /* 歌词显示时息屏超时默认 10 分钟 */
 /* 时区（UTC 偏移，单位分钟）：默认 +480 = UTC+8（北京时间）。
@@ -269,7 +269,7 @@ typedef enum {
 /* ------------------------------------------------------------------ */
 
 /**
- * 配置槽位数量（NightPlayer 原版功能「配置插槽」）
+ * 配置槽位数量（SAVE1~SAVE4）
  *
  * 每个槽位独立保存一份"当前配置"：音量 / 循环模式 / 随机开关 / 随机位置 /
  * 睡眠定时时长 / EQ 预设（文件名 + 参数）/ 最后播放的歌曲全局下标。
@@ -329,7 +329,7 @@ uint8_t config_store_get_sleep_range_start_hour(void);
 /** @brief 睡眠定时时间段-结束小时（0~23；左闭右开，可与开始小时构成跨零点区间） */
 uint8_t config_store_get_sleep_range_end_hour(void);
 
-/** @brief 睡眠定时清醒感知开关（true=切歌/调音量等动作按 NightPlayer 算法加时） */
+/** @brief 睡眠定时清醒感知开关（true=切歌、播放控制、点歌等动作折算加时） */
 bool config_store_get_sleep_awake(void);
 
 /**
@@ -478,7 +478,7 @@ uint8_t config_store_get_sound_preset(void);
  *
  * true 时 player_controller 在暂停/关机保存现场时会把当前曲的**秒数**一并
  * 记下（槽位 blob 里的 last_pos_s + 旧兼容键 last_pos），下次开机恢复上次
- * 歌曲时从该秒数继续；false 时只恢复歌曲、从开头播（NightPlayer 原行为）。
+ * 歌曲时从该秒数继续；false 时只恢复歌曲、从开头播。
  */
 bool config_store_get_remember_position(void);
 
@@ -509,7 +509,7 @@ bool config_store_get_was_playing(void);
 /**
  * @brief 读取上次播放歌曲（只记歌曲；秒数看 config_store_get_last_position）
  *
- * ⚠ NightPlayer 原版机制只记忆"当前歌曲"，开机从歌曲开头开始。本项目
+ * ⚠ 未开启「记住播放位置」时只记忆"当前歌曲"，开机从歌曲开头开始。
  *   2026-11 起新增「记住播放位置」开关（默认关）：开关打开时秒数会与歌曲
  *   一起保存/恢复，开关关闭时秒数恒为 0（等于从开头播）。
  *

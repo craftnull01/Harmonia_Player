@@ -73,8 +73,6 @@
 #
 #     +0  magic "NPCD" | +4 crc32(payload) | +8 payload 长度 | +12 payload
 #
-# payload = spiffs/NightPlayerNanoInfoScanner.exe（Windows 端配套工具，源码在
-# related_project/MP3InfoScanner2），供设置 →「电脑版工具」导出到 SD 卡根目录。
 # 镜像由 tools/pack_cdrom.py 生成到 spiffs/cdrom.bin（exe 与 cdrom.bin 都**不入库**，
 # 本地按需生成），
 # 刷写：esptool write-flash 0x410000 spiffs/cdrom.bin，或整片全量固件。

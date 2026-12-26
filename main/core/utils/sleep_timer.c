@@ -27,8 +27,8 @@ static const char *TAG = "sleep_timer";
 #define SLEEP_TASK_PRIO  4
 #define SLEEP_TASK_CORE  1
 
-/* 音量渐降窗口（ms）：剩余时间 <= 该值时从当前音量线性降到 0 档
-   （NightPlayer 原版机制；只写 audio 硬件、不写 config_store，不持久化） */
+/* 音量渐降窗口（ms）：剩余时间 <= 该值时从当前音量线性降到 0 档。
+   只写 audio 硬件、不写 config_store，不持久化。 */
 #define VOL_FADE_MS      30000
 
 /* 当前定时状态：s_minutes=0 表示关闭；s_deadline_us 为绝对到期时刻。

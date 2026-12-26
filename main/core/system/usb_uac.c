@@ -123,11 +123,10 @@ static const tusb_desc_device_qualifier_t s_device_qualifier = {
 
 /* 产品名：**设备描述符的 iProduct 与音频接口字符串必须完全一致**。
    Windows 的 USB Audio 2.0 驱动把「声音设置里那个播放设备名」取自
-   AC 控制接口的 iInterface（不是 iProduct）；两者不同就会出现"设备管理器是
-   一个名字、声音设置里是另一个名字"的现象（曾显示成
-   "NightPlayer FPNPro USB DAC"）。oto-clock 的 UAC 也是这么做的：
+   AC 控制接口的 iInterface（不是 iProduct）；两者不同就会出现"设备管理器
+   是一个名字、声音设置里是另一个名字"的现象。oto-clock 的 UAC 也是这么做的：
    产品名 / UAC 控制接口 / 扬声器接口三个字符串用同一个常量。 */
-#define UAC_PRODUCT_NAME "NightPlayer FPNPro"
+#define UAC_PRODUCT_NAME "Harmonia_Player_External"
 
 /* 字符串：0=语言、1=厂商、2=产品名、3=序列号、4=AC 控制接口名（Windows 音频
    端点名取这里）、5=扬声器（AS）接口名（当前描述符模板不引用，留着备用）。 */

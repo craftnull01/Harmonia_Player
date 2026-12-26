@@ -518,8 +518,8 @@ static void player_cmd_pause(void)
 {
     if (mp3_player_get_state() == MP3_STATE_PLAYING) {
         mp3_player_pause();
-        /* 暂停时保存当前歌曲（NightPlayer 原版机制：不记忆秒数位置，
-           开机从歌曲开头开始）；随机模式下同步保存随机位置，
+        /* 暂停时保存当前歌曲（默认不记忆秒数位置，开机从歌曲开头开始；
+           开启「记住播放位置」后同时保存秒数）。随机模式下同步保存随机位置，
            保证断点续播回到同一序列。
            ⚠ 两个字段合并成一次槽位 blob 写（见 player_persist_position） */
         player_persist_position();
@@ -769,8 +769,9 @@ static void player_task(void *arg)
             break;
         }
         case CMD_STOP:
-            /* 停止前保存当前歌曲（NightPlayer 原版机制：不记忆秒数位置）；
-               随机模式下同步保存随机位置。两个字段合并成一次 blob 写。 */
+            /* 停止前保存当前歌曲（默认不记忆秒数位置，开启「记住播放位置」
+               后同时保存秒数）；随机模式下同步保存随机位置。
+               两个字段合并成一次 blob 写。 */
             if (mp3_player_get_state() != MP3_STATE_IDLE) {
                 player_persist_position();
             }
@@ -867,9 +868,9 @@ esp_err_t player_controller_init(void)
 #endif
 
     /* 读取上次播放歌曲（NVS 持久化），供恢复随机列表目录 / 恢复播放用。
-       ⚠ NightPlayer 原版机制：**只记歌曲、不记秒数位置**（开机从歌曲开头
-       开始）。2026-11 起秒数由「记住播放位置」开关控制（默认关 → 无秒数，
-       行为与旧版完全一致）。 */
+       ⚠ 默认**只记歌曲、不记秒数位置**（开机从歌曲开头开始）。
+       2026-11 起秒数由「记住播放位置」开关控制（默认关 → 无秒数，
+       保持原有行为）。 */
     uint32_t last_global = 0;
     bool has_last = config_store_get_last_song(&last_global);
 
@@ -937,8 +938,8 @@ esp_err_t player_controller_init(void)
     }
 
     /* 默认从上次播放歌曲恢复（NVS 持久化）：切到上次歌曲后从开头播放
-       （不记忆秒数位置，NightPlayer 原版机制）。无记录或下标越界（SD 卡
-       换过）时播放第一首。命令队列串行处理，顺序正确。
+       （不恢复秒数位置）。无记录或下标越界（SD 卡换过）时播放第一首。
+       命令队列串行处理，顺序正确。
        随机模式下：优先用保存的随机位置（序列一致，回到同一首歌、同一目录）；
        无有效记录则生成随机起点（首次开启后未播过 / SD 卡数据变化）。 */
     ESP_LOGI(TAG, "controller ready, dirs=%u songs=%u, loop=%d, shuffle=%d",
@@ -1127,8 +1128,8 @@ void player_controller_save_last_position(void)
     if (!s_ready) {
         return;
     }
-    /* ⚠ NightPlayer 原版机制：只记忆当前歌曲；秒数位置仅在「记住播放位置」
-       开关打开时由 player_sync_config 一并写入（关闭时写 0）。
+    /* ⚠ 默认只记忆当前歌曲；秒数位置仅在「记住播放位置」开关打开时由
+       player_sync_config 一并写入（关闭时写 0）。
        歌曲 + 秒数 + 随机位置 + 列表名先一起同步进内存（player_sync_config 不再
        自己落盘），随后由下面的 save_active_slot 一次写完整块槽位 blob。 */
     player_sync_config();

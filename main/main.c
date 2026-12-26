@@ -225,7 +225,7 @@ static void player_app_main(void)
     ESP_LOGI(TAG, "Initialize config store (NVS)");
     config_store_init();
     boot_trace_mark("cfg-nvs");
-    /* 配置槽位（NightPlayer「配置插槽」）：把"当前活跃配置"整份载入内存。
+    /* 配置槽位：把"当前活跃配置"整份载入内存。
        ⚠ 必须紧跟 config_store_init 且**早于任何读取可切换字段的动作**：
        player_controller_init 要按 last_song / loop / shuffle 恢复现场，
        下面还要按它应用音量与 EQ。空槽位/首次升级无槽位记录时保持旧全局键值

@@ -11,7 +11,7 @@ extern "C" {
 #endif
 
 /**
- * @brief 播放控制器（NightPlayer 播放系统的"第三部分"）
+ * @brief 播放控制器
  *
  * 定位在播放引擎核心（mp3_player）与播放列表提供者（playlist）之上，
  * 作为**独立的后台服务**，负责：

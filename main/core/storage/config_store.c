@@ -998,8 +998,8 @@ void config_store_init(void)
     } else {
         s_sound_preset = CONFIG_STORE_SOUND_PRESET_DEFAULT;
     }
-    /* 记住播放位置：无记录（首次烧录/升级）时默认关（NightPlayer 原行为：
-       只恢复歌曲、从开头播） */
+    /* 记住播放位置：无记录（首次烧录/升级）时默认关：
+       只恢复歌曲、从开头播。 */
     uint8_t remember_pos = 0;
     if (nvs_get_u8(s_nvs, KEY_REMEMBER_POS, &remember_pos) != ESP_OK) {
         s_remember_pos = (CONFIG_STORE_REMEMBER_POS_DEFAULT != 0);

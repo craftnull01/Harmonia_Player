@@ -12,9 +12,9 @@ extern "C" {
 /**
  * @brief 播放列表构建器
  *
- * 从 SD 卡（挂载于 /sdcard）递归扫描音频文件，按 NightPlayer 的
- * PLST 格式在内存（4MB PSRAM 缓冲）中构建播放列表数据，并整体持久化到
- * pldata 后端（SD 卡缓存文件 `/sdcard/.ecov/pldata.bin`）。
+ * 从 SD 卡（挂载于 /sdcard）递归扫描音频文件，在内存（4MB PSRAM 缓冲）中
+ * 按 PLST 格式构建播放列表数据，并整体持久化到 pldata 后端
+ * （SD 卡缓存文件 `/sdcard/.ecov/pldata.bin`）。
  *
  * 使用显式栈遍历（非递归），目录/文件按「数字 → 字母 → 中文拼音首字母 →
  * 其它」排序（见 core/storage/song_sort.h），同一目录的歌曲共享父路径字符串。

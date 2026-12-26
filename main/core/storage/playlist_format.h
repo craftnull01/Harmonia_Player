@@ -7,7 +7,7 @@ extern "C" {
 #endif
 
 /**
- * @brief 播放列表数据格式（NightPlayer 核心设计）
+ * @brief 播放列表数据格式（PLST）
  *
  * 数据是一份**固定布局**的二进制块，作为整体存入 pldata 后端的
  * `playlist_store` 数据区（SD 卡缓存文件 `/sdcard/.ecov/pldata.bin`，

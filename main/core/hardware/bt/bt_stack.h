@@ -28,8 +28,8 @@ extern "C" {
  *   表现为"关一次蓝牙就再也连不上"（详见 bt_stack_stop 注释）。
  */
 
-/** 广播名（交互域耳机列表显示这个名字，用户要求统一） */
-#define BT_STACK_DEVICE_NAME "NightPlayer FPNPro"
+/** 蓝牙广播名（交互域耳机列表显示同名） */
+#define BT_STACK_DEVICE_NAME "Harmonia_Player"
 
 /** 钩子：协议栈公共事件由 bt_stack 处理，下面的额外事件转发给业务策略 */
 typedef struct {

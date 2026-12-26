@@ -12,7 +12,7 @@ extern "C" {
 /**
  * @brief 歌曲元数据（上位机扫描生成的 .npd 文件解析，见 .ecov 目录）
  *
- * 上位机（NightPlayerNanoInfoScanner，桌面 TestMP3PictureInfo 工程）扫描
+ * 上位机（桌面 TestMP3PictureInfo 工程）扫描
  * SD 卡上每首 MP3 的标题 / 艺术家-专辑 / 回放增益 / 封面，重新编码后按
  * 固定二进制格式写入 SD 卡根目录的 .ecov 文件夹，路径与歌曲一一对应：
  *

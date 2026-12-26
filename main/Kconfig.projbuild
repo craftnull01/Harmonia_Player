@@ -1,4 +1,4 @@
-menu "FakePodNanoNightPlayer 应用配置"
+menu "Harmonia_Player 应用配置"
 
     # 注：触摸区域测试（白色圆点）与电池电压采样日志已从 Kconfig 移除，改为
     # 运行时开关：设置菜单 → 关于 → 开发者选项（config_store / NVS 持久化，
