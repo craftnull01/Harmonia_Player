@@ -350,7 +350,7 @@ static const oss_para_t LIC_RPSL[] = {
     { "Source Code Availability: the complete Source Code of the Helix AAC "
       "decoder is available under the terms of the RPSL in this project's "
       "source repository, directory components/libhelix-aac/ (project home: "
-      "https://gitee.com/ZYFDroid/night-player-fake-pod-nano; vendored from "
+      "https://github.com/craftnull01/Harmonia_Player; vendored from "
       "https://gitee.com/open-vela/external_libhelix-aac). The full RPSL text "
       "is in components/libhelix-aac/LICENSE.RPSL.", false },
     { "Under the RPSL, Modifications must be made available in Source Code "

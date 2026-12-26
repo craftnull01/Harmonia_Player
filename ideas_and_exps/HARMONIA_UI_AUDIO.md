@@ -1254,7 +1254,7 @@
 
 ## 品牌统一与唯一正式版 v3.1.2（2026-12-26）
 
-- **品牌清理**：提交 `4232ca6` 将应用代码中遗留的 `NightPlayer` 字样统一为 Harmonia 品牌，保留升级兼容迁移；构建、刷机并验证后推送 `origin/main`。
+- **品牌清理**：提交 `4232ca6` 将应用代码中遗留的旧品牌字样统一为 Harmonia 品牌，保留升级兼容迁移；构建、刷机并验证后推送 `origin/main`。其余文档中的历史引用已一并清除。
 - **版本号**：`CMakeLists.txt` 的 `PROJECT_VER`、`main/Kconfig.projbuild` 的 `FIRMWARE_VERSION_STRING` 以及根 `sdkconfig` 同步改为 `Harmonia Player v3.1.2`。实际“关于”页由 `harmonia_settings.c` 的 `hs_build_about()` 读取 `esp_app_get_description()->version`，因此显示同一版本字符串。
 - **发布说明合并**：新增 `RELEASE_NOTES_3.1.2.md`，把原 `3.1_release` 与 `3.1.1` 两版说明合并为一份完整、累计的 v3.1.2 发布说明，并删除两个旧说明文件；README 与使用说明同步改为 v3.1.2。
 - **构建与实机验证**：ESP-IDF 6.1 的 release 应用体积 0x3DB7E0（4,044,768 B，app 分区余 4%），仅有一条 app 分区接近满容量的常规链接警告，无编译错误。COM3 烧录成功并硬复位，串口启动显示 `Project name: Harmonia_Player`、`App version: Harmonia Player v3.1.2` 与 `App started`，未出现 panic、WDT 或 assert。`tools/make_full_firmware.py` 打包的 16 MiB 全量镜像通过 9 项 `[OK]` 校验。
