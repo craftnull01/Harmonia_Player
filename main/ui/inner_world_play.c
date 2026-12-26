@@ -26,7 +26,7 @@ static const char *TAG = "iw_play";
 
 static lv_obj_t *s_page = NULL;   /* 第 2 页容器 */
 static lv_obj_t *s_title = NULL;  /* 顶部中文标题 */
-static lv_obj_t *s_sub = NULL;    /* 连接状态（未连接 / 已连接 / 48000 24bit） */
+static lv_obj_t *s_sub = NULL;    /* 连接状态（仅未连接 / 已连接两种） */
 static iw_mode_t s_mode = IW_MODE_NONE;
 
 static inline lv_color_t iw_col(uint8_t role)
@@ -111,18 +111,14 @@ void inner_world_play_set_mode(iw_mode_t mode)
     inner_world_play_refresh();
 }
 
-/* USB 声卡模式：状态只有三种（沿用协议层已有定义）：
-   未连接（主机没挂载）/ 已连接（挂载了但没开流）/ 48000 24bit（正在播放）。 */
+/* USB 声卡模式：界面只展示两种连接状态——
+   未连接（主机没挂载）/ 已连接（主机已枚举挂载）。
+   是否正在接收音频流属于播放事实，不再拿来替换连接状态文字。 */
 static void play_refresh_uac(void)
 {
-    const char *sub;
-    if (!usb_uac_is_active() || !usb_uac_host_mounted()) {
-        sub = "未连接";
-    } else if (!usb_uac_is_streaming()) {
-        sub = "已连接";
-    } else {
-        sub = "48000 24bit";   /* UAC 固定 48 kHz / 24 bit 立体声（见 usb_uac.c） */
-    }
+    const char *sub = (usb_uac_is_active() && usb_uac_host_mounted())
+                          ? "已连接"
+                          : "未连接";
     if (strcmp(lv_label_get_text(s_sub), sub) != 0) {
         lv_label_set_text(s_sub, sub);
     }

@@ -1260,3 +1260,9 @@
 - **构建与实机验证**：ESP-IDF 6.1 的 release 应用体积 0x3DB7E0（4,044,768 B，app 分区余 4%），仅有一条 app 分区接近满容量的常规链接警告，无编译错误。COM3 烧录成功并硬复位，串口启动显示 `Project name: Harmonia_Player`、`App version: Harmonia Player v3.1.2` 与 `App started`，未出现 panic、WDT 或 assert。`tools/make_full_firmware.py` 打包的 16 MiB 全量镜像通过 9 项 `[OK]` 校验。
 - **本轮产物与 SHA256**：`build/release/Harmonia_Player.bin` 与 `dist/Harmonia_Player_3.1.2.bin` 均为 4,044,768 B，SHA256 `04F03A8CDD151C31F260B102D5A933BD05543FED9AAB66941EABE2B978525AA1`；`dist/Harmonia_Player_release_full.bin` 为 16,777,216 B，SHA256 `3831219063052481E850A74E8BE9ED43CEF19C103CB61BE672100FB7823C2B73`，同目录 `.sha256` 记录该值。
 - **GitHub 唯一发布**：清理旧 Release 与旧标签，只保留 `3.1.2` 标签及 `Harmonia Player v3.1.2` 发布；附件为 `Harmonia_Player_3.1.2.bin`、`Harmonia_Player_release_full.bin`、`Harmonia_Player_release_full.bin.sha256`。
+
+## USB 声卡显示名与连接状态修复（2026-12-26）
+
+- **Windows 显示名**：USB 产品名、UAC 控制接口名和扬声器接口名统一为 `Harmonia Player External`（空格分隔，不再是下划线形式）；厂商名改为 `Harmonia Player`。Windows 会按旧的 VID/PID/序列号缓存设备及音频端点名称，因此同时将 UAC 的 `idProduct` 从 `0x8003` 改为 `0x8004`、序列号从 `FPNANOPRO0002` 改为 `HARMONIA_EXT_0001`，强制建立新设备实例。
+- **电脑连接状态**：USB 声卡页只保留两种连接状态：未枚举挂载显示「未连接」，已枚举挂载显示「已连接」。主机是否正在打开 UAC 音频流不再把状态文字替换为「48000 24bit」（采样率格式仍在下方独立信息行中展示）。
+- **验证**：临时 `QCONF_BOOT_TO_INNER` 自动进入 UAC 探针刷机后，Windows PnP 实测设备实例为 `USB\VID_303A&PID_8004\HARMONIA_EXT_0001`；`Win32_PnPEntity` 的 MEDIA 设备名为 `Harmonia Player External`，复合设备的 `DEVPKEY_Device_BusReportedDeviceDesc` 也为 `Harmonia Player External`。探针自动重启恢复串口后已全部移除，重新构建并刷回正常固件。

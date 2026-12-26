@@ -69,7 +69,9 @@ static const tusb_desc_device_t s_device_desc = {
     .bDeviceProtocol    = MISC_PROTOCOL_IAD,
     .bMaxPacketSize0    = CFG_TUD_ENDPOINT0_SIZE,
     .idVendor           = 0x303A,   /* Espressif VID */
-    .idProduct          = 0x8003,   /* 与 MSC(0x4002) 区分，避免电脑复用同一个驱动记录 */
+    /* PID 与 MSC(0x4002) 区分。2026-12-26：从 0x8003 升到 0x8004，
+       让 Windows 为改名后的声卡建立新设备实例，不再沿用旧缓存名称。 */
+    .idProduct          = 0x8004,
     .bcdDevice          = 0x0100,
     .iManufacturer      = 0x01,
     .iProduct           = 0x02,
@@ -126,15 +128,20 @@ static const tusb_desc_device_qualifier_t s_device_qualifier = {
    AC 控制接口的 iInterface（不是 iProduct）；两者不同就会出现"设备管理器
    是一个名字、声音设置里是另一个名字"的现象。oto-clock 的 UAC 也是这么做的：
    产品名 / UAC 控制接口 / 扬声器接口三个字符串用同一个常量。 */
-#define UAC_PRODUCT_NAME "Harmonia_Player_External"
+#define UAC_PRODUCT_NAME "Harmonia Player External"
+
+/* 制造商和序列号一并去掉旧品牌；序列号变化也会让 Windows 生成新的
+   USB 设备实例，避免它按原来的 VID/PID/序列号继续显示缓存的旧名称。 */
+#define UAC_MANUFACTURER_NAME "Harmonia Player"
+#define UAC_SERIAL_NUMBER     "HARMONIA_EXT_0001"
 
 /* 字符串：0=语言、1=厂商、2=产品名、3=序列号、4=AC 控制接口名（Windows 音频
    端点名取这里）、5=扬声器（AS）接口名（当前描述符模板不引用，留着备用）。 */
 static char const *s_string_desc[] = {
     (const char[]){ 0x09, 0x04 },
-    "FakePodNano",
+    UAC_MANUFACTURER_NAME,
     UAC_PRODUCT_NAME,
-    "FPNANOPRO0002",
+    UAC_SERIAL_NUMBER,
     UAC_PRODUCT_NAME,
     UAC_PRODUCT_NAME,
 };
