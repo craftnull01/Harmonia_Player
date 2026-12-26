@@ -1251,3 +1251,12 @@
 - 以临时 LVGL 快照（`recorder_icon_probe.inc`、`CONFIG_LV_USE_SNAPSHOT=y`、`QCONF_BOOT_TO_INNER=1` 直接进安全飞地）在 COM3 实机验证入口显示：`build/recorder_icon2_shots/recorder_icon.png` 可见暖纸安全飞地三行入口及新橙色图标，无文字遮挡、无缺字。旧版麦克风截图已被覆盖；验收后移除探针钩子，关闭快照并恢复 quickconfig 全 0。
 - **3.1.1 发版**：`main/Kconfig.projbuild` 的 `FIRMWARE_VERSION_STRING`、根 `CMakeLists.txt` 的 `PROJECT_VER`、根 `sdkconfig` 的版本与 README/使用说明均更新为 `3.1.1`；旧版 `RELEASE_NOTES_3.1_release.md` 保留为历史发布记录，新建 `RELEASE_NOTES_3.1.1.md`。`docs/manual/images/enclave_home.png` 已替换为新版入口图；使用说明对应录音机条目已注明橙色圆角线稿图标。
 - **最终验证与产物**：release 重新配置并构建，应用体积 0x3DB7E0（4,044,768 B，app 分区余 4%，只有 app 接近满容量的常规提示）；`Harmonia_Player.bin` SHA256 `50BC4CA85D43EA48995809F51D366A5E41E58504FCBC976A6698C53632E4CA6F`。应用经 COM3 实机烧录，串口启动日志显示 `App version: 3.1.1` 并到达 `App started`，无 panic/WDT/assert。`tools/make_full_firmware.py` 全量打包通过 9 项 `[OK]` 校验；`dist/Harmonia_Player_release_full.bin` 16,777,216 B，SHA256 `FA5ACC83B1886223944B532EE2207F75CF31C3923BFB92BE04E2C0DF8D404339`。
+
+## 品牌统一与唯一正式版 v3.1.2（2026-12-26）
+
+- **品牌清理**：提交 `4232ca6` 将应用代码中遗留的 `NightPlayer` 字样统一为 Harmonia 品牌，保留升级兼容迁移；构建、刷机并验证后推送 `origin/main`。
+- **版本号**：`CMakeLists.txt` 的 `PROJECT_VER`、`main/Kconfig.projbuild` 的 `FIRMWARE_VERSION_STRING` 以及根 `sdkconfig` 同步改为 `Harmonia Player v3.1.2`。实际“关于”页由 `harmonia_settings.c` 的 `hs_build_about()` 读取 `esp_app_get_description()->version`，因此显示同一版本字符串。
+- **发布说明合并**：新增 `RELEASE_NOTES_3.1.2.md`，把原 `3.1_release` 与 `3.1.1` 两版说明合并为一份完整、累计的 v3.1.2 发布说明，并删除两个旧说明文件；README 与使用说明同步改为 v3.1.2。
+- **构建与实机验证**：ESP-IDF 6.1 的 release 应用体积 0x3DB7E0（4,044,768 B，app 分区余 4%），仅有一条 app 分区接近满容量的常规链接警告，无编译错误。COM3 烧录成功并硬复位，串口启动显示 `Project name: Harmonia_Player`、`App version: Harmonia Player v3.1.2` 与 `App started`，未出现 panic、WDT 或 assert。`tools/make_full_firmware.py` 打包的 16 MiB 全量镜像通过 9 项 `[OK]` 校验。
+- **本轮产物与 SHA256**：`build/release/Harmonia_Player.bin` 与 `dist/Harmonia_Player_3.1.2.bin` 均为 4,044,768 B，SHA256 `04F03A8CDD151C31F260B102D5A933BD05543FED9AAB66941EABE2B978525AA1`；`dist/Harmonia_Player_release_full.bin` 为 16,777,216 B，SHA256 `3831219063052481E850A74E8BE9ED43CEF19C103CB61BE672100FB7823C2B73`，同目录 `.sha256` 记录该值。
+- **GitHub 唯一发布**：清理旧 Release 与旧标签，只保留 `3.1.2` 标签及 `Harmonia Player v3.1.2` 发布；附件为 `Harmonia_Player_3.1.2.bin`、`Harmonia_Player_release_full.bin`、`Harmonia_Player_release_full.bin.sha256`。
