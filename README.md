@@ -1,3 +1,36 @@
+![FAKE POD NANO PRO S31](docs/images/fake-pod-nano-pro-s31.png)
+
+## 简介
+
+FAKE POD NANO PRO 是 OSPTEK 推出的口袋 Hi-Fi 开发套件，本仓库对应 ESP32-S31 版本（FAKE POD NANO PRO S31）。
+
+整机以 ESP32-S31 为主控，搭载 Cirrus Logic CS43131 解码耳放芯片和一块 460 × 460 圆角 AMOLED 触摸屏。它可以从 TF 卡播放 MP3 / FLAC 本地音乐，有线输出按音源采样率直通、不重采样；也可以作为 USB 声卡、USB 读卡器，或作为蓝牙音频接收端 / 发送端使用。机身为 CNC 阳极氧化铝外壳。
+
+## 典型用途
+
+- 便携本地音乐播放器
+- USB 解码耳放
+- 蓝牙音频接收器 / 发射器
+- 视频、图片、电子书等多媒体小终端
+- 基于 ESP32-S31 的音频与图形界面二次开发
+
+## 硬件规格
+
+| 项目 | 参数 |
+| --- | --- |
+| 主控 | ESP32-S31（支持经典蓝牙音频、PPA 硬件图形加速） |
+| 显示屏 | 460 × 460 AMOLED，CO5300 驱动，QSPI 接口 |
+| 触摸 | CST820 电容触摸 |
+| 音频 | Cirrus Logic CS43131 DAC + 耳放，硬件音量控制，24.576 MHz 晶振；本板最高 96 kHz |
+| 存储 | TF 卡（4-bit SDMMC） |
+| 麦克风 | PDM 麦克风 |
+| 惯性传感器 | QMI8658 六轴 IMU（加速度计 + 陀螺仪） |
+| 电源管理 | AXP2101 |
+| RTC 时钟 | PCF85063 |
+| USB | 正反插：默认方向为 USB 串口（日志、烧录），翻面后为 USB 声卡（UAC）/ USB 存储（MSC） |
+| 按键 | 上方电源键（AXP2101）、下方按键（GPIO） |
+| 外壳 | CNC 阳极氧化铝 |
+
 # Harmonia Player
 
 > 当前正式版本：**Harmonia Player v3.1.2**（2026-12-26） · [发布说明](RELEASE_NOTES_3.1.2.md)
