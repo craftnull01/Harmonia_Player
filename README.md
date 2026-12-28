@@ -33,7 +33,7 @@ FAKE POD NANO PRO 是 OSPTEK 推出的口袋 Hi-Fi 开发套件，本仓库对�
 
 # Harmonia Player
 
-> 当前正式版本：**Harmonia Player v3.1.2**（2026-12-26） · [发布说明](RELEASE_NOTES_3.1.2.md)
+> 当前正式版本：**Harmonia Player v3.1.3**（2026-12-28） · [发布说明](RELEASE_NOTES_3.1.3.md)
 
 基于 ESP32-S31 / FakePodNano Pro 的 Harmonia Grid 4.0
 界面与音频优化工程。硬件、分区、字体包和原始播放器模块沿用上游，界面层重写为
@@ -73,9 +73,12 @@ FAKE POD NANO PRO 是 OSPTEK 推出的口袋 Hi-Fi 开发套件，本仓库对�
 主题取色），点击仍作用于整行或整格。首次开机的「快速入门说明」已移除，用户直接
 进入主界面；开机只恢复上次歌曲与进度，默认保持暂停，不自动出声。
 
-安全飞地支持 `USB声卡`、`USB存储` 与 `录音机`：录音机从板载 PDM 麦克风采集
+安全飞地支持 `USB声卡`、`USB存储`、`录音机` 与 `Wi-Fi传歌`：录音机从板载 PDM 麦克风采集
 16 kHz 单声道 IMA-ADPCM WAV，保存到 SD 卡根目录的 `record/`，支持暂停、续录、
-列表点播、进度拖动和删除。待机表盘提供「黑胶唱机 / 标准作战 / 初号机觉醒」；
+列表点播、进度拖动和删除。WiFi 传歌会开启本地热点 `Harmonia-HiFi`，用手机
+扫码连接后在浏览器访问 `http://192.168.4.1`，即可把 FLAC / MP3 / WAV / AAC /
+OGG / M4A / LRC 文件上传到 SD 卡根目录，并可在网页中查看或删除这些文件。
+待机表盘提供「黑胶唱机 / 标准作战 / 初号机觉醒」；
 黑胶唱机以秒点、分点和当前小时刻度显示时间，且不参与点击轮换。
 
 ## 文档
@@ -98,13 +101,20 @@ python "$env:IDF_PATH\tools\idf.py" -B build/release `
 ```
 
 本项目只构建并输出 release 固件，不输出 debug 固件。产物为
-`build/release/Harmonia_Player.bin`。真机写入时保留引导、分区表与字体分区，
-只更新 factory 区（本机端口按实际连接修改）：
+`build/release/Harmonia_Player.bin`。**v3.1.3 起分区表有变化**：为容纳 Wi-Fi
+传歌（热点、HTTP 服务和二维码），factory 区由 `0x3E0000` 扩为 `0x5F0000`。
+从 v3.1.2 或更早版本升级时不能只写旧布局下的应用；请整片刷写完整镜像，或
+先写新分区表、再写应用（后者保留 NVS 设置与位于 `0x600000` 的字体分区）：
 
 ```powershell
 python -m esptool --chip esp32s31 -b 460800 -p COM3 `
+  write-flash 0x8000 build/release/partition_table/partition-table.bin
+python -m esptool --chip esp32s31 -b 460800 -p COM3 `
   write-flash 0x10000 build/release/Harmonia_Player.bin
 ```
+
+新分区表下的后续同版本小更新仍可只写 factory 区。新设备、完整恢复或不确定
+当前分区表时，优先刷写下方完整固件；从 `0x0` 整片写入会清空 NVS 设置。
 
 首次给全新设备刷机时，还须按上游文档写 bootloader、分区表与
 `spiffs/system.npf`；只更新本工程固件时不需要重刷字体或 NVS。
@@ -137,3 +147,6 @@ python -m esptool --chip esp32s31 -b 460800 -p COM3 write_flash 0x0 dist\Harmoni
 - `main/core/hardware/audio/harmonia_spectrum.c/.h`：PCM 只读采样与 26 段 FFT。
 - `main/core/hardware/audio/audio.c`：音频写入前挂接采样点。
 - `main/core/hardware/audio/mp3_player.c`：解码/播放任务优先级。
+- `components/harmonia_wifi_transfer/`：本地热点、HTTP 文件管理/上传与 Wi-Fi 任务封装。
+- `main/ui/wifi_transfer_ui.c/.h`：安全飞地内的 WiFi 传歌页面、双二维码、进度与返回确认。
+- `partitions.csv`：v3.1.3 起的分区布局（factory 扩容；NVS、字体分区保留原位）。

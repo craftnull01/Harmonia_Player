@@ -1266,3 +1266,21 @@
 - **Windows 显示名**：USB 产品名、UAC 控制接口名和扬声器接口名统一为 `Harmonia Player External`（空格分隔，不再是下划线形式）；厂商名改为 `Harmonia Player`。Windows 会按旧的 VID/PID/序列号缓存设备及音频端点名称，因此同时将 UAC 的 `idProduct` 从 `0x8003` 改为 `0x8004`、序列号从 `FPNANOPRO0002` 改为 `HARMONIA_EXT_0001`，强制建立新设备实例。
 - **电脑连接状态**：USB 声卡页只保留两种连接状态：未枚举挂载显示「未连接」，已枚举挂载显示「已连接」。主机是否正在打开 UAC 音频流不再把状态文字替换为「48000 24bit」（采样率格式仍在下方独立信息行中展示）。
 - **验证**：临时 `QCONF_BOOT_TO_INNER` 自动进入 UAC 探针刷机后，Windows PnP 实测设备实例为 `USB\VID_303A&PID_8004\HARMONIA_EXT_0001`；`Win32_PnPEntity` 的 MEDIA 设备名为 `Harmonia Player External`，复合设备的 `DEVPKEY_Device_BusReportedDeviceDesc` 也为 `Harmonia Player External`。探针自动重启恢复串口后已全部移除，重新构建并刷回正常固件。
+
+## 安全飞地 WiFi 传歌与 v3.1.3（2026-12-28）
+
+用户要求按 `G:\wifi.txt` 在安全飞地增加「Wi‑Fi 传歌」功能：与 USB 存储一致的入口与页面风格，允许手机扫码连接并打开网页上传歌曲到 SD 卡。实现不依赖电脑或互联网，服务只在飞地页面存活。
+
+### 结构
+
+- **入口与图标**：`main/ui/inner_world_ui.c` 在录音机下方增加第四行 `WiFi 传歌`（说明「手机扫码连接，通过网页向存储卡传输歌曲」），使用 38×34 橙色 ARGB8888 Wi-Fi 线稿 `main/ui/wifi_icon.c/.h`。图以参考图 `tools/wifi_icon_reference.png` 亮度生成 alpha，`tools/make_wifi_icon.py` 可复现。四行各自保留 70px 行高，底部提示移到 y≈394，确保最后一行与三行说明不重叠。点击由共享 `inner_world_return_button_create` 的顶部按钮之外的新入口回调进入 `harmonia_wifi_transfer_ui_open()`。
+- **Wi-Fi 服务组件**：`components/harmonia_wifi_transfer/` 纳入根工程 `COMPONENTS` 白名单。后端 `harmonia_wifi_transfer_start(mount_point, ssid, password)` / `stop()` 管理 SoftAP（SSID `Harmonia-HiFi`，默认密码 `12345678`，网关 `192.168.4.1`）、DHCP 与 `esp_http_server`；`harmonia_wifi_transfer_get_upload_events()` 以成功/失败单调计数供 UI 轮询，`client_count()` 提供连接数，另有上传实时 `received/total`。不使用/擦除 NVS，关闭页面时先停止 HTTP 再关闭射频。
+- **HTTP/Web**：`harmonia_wifi_transfer_web.h` 内嵌网页（不依赖外部网站）；实际路由为 `/`、`/list`、`/upload`、`/delete` 和 `/favicon.ico`。上传用单 HTTP 任务、8KB 小缓冲边收边写，不缓存整首歌；目标文件名限 SD 根目录普通文件，扩展名白名单 FLAC/MP3/WAV/AAC/OGG/M4A/LRC，拒绝路径、隐藏文件、FAT 保留字符、空文件，单文件最大 1GiB。先写 `.harmonia_upload.part`，完整校验后才 `rename` 到正式名字；同名返回409、非法名400，删除支持并给状态；失败、断开、服务关闭都会清理半成品，不覆盖已有歌曲。
+- **二维码页**：`main/ui/wifi_transfer_ui.c/.h` 自绘暖纸/墨黑/信号橙页面，标题「WiFi 传歌 / WI-FI TRANSFER」以及右侧「回到交互域」沿用现有 header。QR 由启用的 LVGL QRCode 组件（sdkconfig.defaults 增加 `CONFIG_LV_USE_QRCODE=y`）实时绘制：默认选中橙色 `1. 连热点码`，字符串为 `WIFI:T:WPA;S:Harmonia-HiFi;P:12345678;;`；切到右侧 `2. 传歌网址码` 后为 `http://192.168.4.1`。下方显示对应步骤、热点名/密码或浏览器地址，以及热点就绪/手机连接状态。页面轮询上传进度，显示橙色百分比和进度条；完成/失败以底部 Toast 通知，不阻挡界面。页面右上返回按钮与 USB 存储的共享确认弹窗一致。Wi-Fi 启动/停止在后台任务中串行进行，避免阻塞 LVGL。
+- **分区调整**：Wi-Fi 库让 app 超过旧 factory 容量，故 `partitions.csv` 将 factory 从 `0x3E0000` 扩到 `0x5F0000`（起点仍 `0x10000`）；NVS `0x9000` 与字体 `0x600000` 不动，coredump 移至 `0xC00000`，cdrom `0xD00000`。因此跨 v3.1.2→v3.1.3 必须带新分区表：完整镜像整片0x0，或先 partition-table@0x8000 + app@0x10000；旧表下只刷 app 不可用。README、使用说明、RELEASE_NOTES_3.1.3.md 均已说明此事。版本字符串为 `Harmonia Player v3.1.3`。
+
+### 验证与产物
+
+- 用临时 LVGL 快照/自动触摸探针在 COM3 实机验证（探针与二维码调试辅助均已移除，最终 `CONFIG_LV_USE_SNAPSHOT` 关闭、quickconfig 全0）。入口页显示四行且无重叠；点击后依次看到「正在启动无线热点…」→「热点已开启，等待手机连接」与热点二维码；切换步骤2二维码内容改变；进度2%（4/192 KB）、上传成功 Toast、返回确认弹窗、取消留下、确认返回网格均正常。
+- 设备 HTTP 实测：`GET /`200、`GET /list`200；本地上传测试文件成功并出现在列表；同名409、坏扩展名/非法名400；删除200/再次删除404；196,608 B 慢速上传期间进度可见并最终保存/列表可见，清理成功。所有测试文件清理，SD 根目录未留下临时文件。实际浏览器界面以用户手机连接为准；本轮真机验证了二维码内容与设备端上传状态/接口，不是对某个手机型号的兼容性认证。
+- **正式 release 产物**（关掉全部探针后重建，仅保留常规尺寸提示，无编译错误）：app `build/release/Harmonia_Player.bin` 与 `dist/Harmonia_Player_3.1.3.bin` 均 4,767,088 B (0x48BD70)，SHA256 `E7D604EC6CAB55EDF9C285CBACEE5D1566CDBFEFBA2EFB056C05A83BCC56B2FE`。`dist/Harmonia_Player_release_full.bin` 16,777,216 B，SHA256 `A9BA899DA439C47D166C796217032E83054F844088CA858EC8D86AF149B91123`，全量打包器九项 `[OK]`。`dist/Harmonia_Player_3.1.3_partition-table.bin` 3,072 B，SHA256 `303718507BB83E401FD3D96A1A50C60013C20A43019EE7034B47306C097FCF60`。开发中 COM3 在刷写最终无探针 release 时出现 Windows error31（设备未响应；端口存在但打开失败），最终无探针构建/打包已完成；不要把带探针验证构建当作最终发布固件。

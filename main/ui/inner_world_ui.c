@@ -18,6 +18,8 @@
 #include "ui/inner_world_play.h"
 #include "ui/recorder_icon.h"
 #include "ui/toast.h"
+#include "ui/wifi_icon.h"
+#include "ui/wifi_transfer_ui.h"
 
 #include "esp_log.h"
 #include "esp_heap_caps.h"
@@ -57,6 +59,7 @@ typedef enum {
     IW_CELL_UAC = 0,     /* USB声卡（UAC2） */
     IW_CELL_USB_MSC,     /* USB存储（TinyUSB MSC） */
     IW_CELL_RECORDER,    /* 录音机（只能在安全飞地内使用） */
+    IW_CELL_WIFI,        /* Wi-Fi 传歌（手机网页上传到 SD 卡） */
     IW_CELL_RESTART,     /* 顶部返回交互域按钮 */
     IW_CELL_COUNT
 } iw_cell_id_t;
@@ -193,6 +196,8 @@ static const char *iw_mode_name(iw_mode_t mode)
    的 pop-free 掉电序列；最后 audio_shutdown 关耳放/ASP/晶振/I2S。 */
 static void iw_shutdown_before_switch(void)
 {
+    /* Wi-Fi 传歌可能正在启停或上传，先同步收回后台任务并关闭射频。 */
+    harmonia_wifi_transfer_ui_shutdown();
     /* 录音和回放共用音频输出，先停止并等待后台任务收尾，再关闭 USB/DAC。 */
     harmonia_recorder_ui_shutdown();
     if (usb_uac_is_active()) {
@@ -405,37 +410,44 @@ static void iw_return_button_create(lv_obj_t *parent)
     s_cells[IW_CELL_RESTART].allow_in_mode = true;
 }
 
-/* 一行工作模式：橙色符号 + 24px 墨字标题 + 16px 弱说明 + 右箭头。 */
+/* 一行工作模式：橙色符号 + 24px 墨字标题 + 16px 弱说明 + 右箭头。
+   飞地有四个入口，行高收紧到 70，保证下方安全说明仍能完整显示。 */
+#define IW_HOME_ROW_H 70
+
 static void iw_home_row_add(iw_cell_id_t id, int y, const char *icon,
                             const char *title, const char *desc)
 {
-    lv_obj_t *row = iw_hit(s_grid_page, 0, y, IW_W, 84);
+    lv_obj_t *row = iw_hit(s_grid_page, 0, y, IW_W, IW_HOME_ROW_H);
     lv_obj_add_event_cb(row, iw_cell_click_cb, LV_EVENT_CLICKED,
                         (void *)(intptr_t)id);
 
-    if (id == IW_CELL_RECORDER) {
-        /* 录音机使用按最新参考图生成的橙色线稿；它与其余两行的字体符号
-           视觉重量一致，但不依赖系统字体是否带录音/磁带字形。 38×34
-           的图标放在前三行符号所在的同一列，并与两行文字整体垂直居中。 */
-        lv_obj_t *rec_icon = lv_image_create(row);
-        lv_obj_remove_style_all(rec_icon);
-        lv_image_set_src(rec_icon, &recorder_icon);
-        lv_obj_set_pos(rec_icon, 16, 23);
-        lv_obj_remove_flag(rec_icon, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_remove_flag(rec_icon, LV_OBJ_FLAG_SCROLLABLE);
+    if (id == IW_CELL_RECORDER || id == IW_CELL_WIFI) {
+        /* 录音机与 Wi-Fi 使用参考图生成的橙色线稿，放在同一图标列，
+           与两行文字整体垂直居中；不依赖字体是否带专用符号。 */
+        lv_obj_t *image = lv_image_create(row);
+        lv_obj_remove_style_all(image);
+        if (id == IW_CELL_RECORDER) {
+            lv_image_set_src(image, &recorder_icon);
+            lv_obj_set_pos(image, 16, 19);       /* 38×34 */
+        } else {
+            lv_image_set_src(image, &wifi_icon);
+            lv_obj_set_pos(image, 16, 21);       /* 38×30 */
+        }
+        lv_obj_remove_flag(image, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(image, LV_OBJ_FLAG_SCROLLABLE);
     } else {
-        iw_label(row, 20, 25, 34, icon, &lv_font_montserrat_24, 3, LV_TEXT_ALIGN_LEFT);
+        iw_label(row, 20, 23, 34, icon, &lv_font_montserrat_24, 3, LV_TEXT_ALIGN_LEFT);
     }
-    lv_obj_t *name = iw_label(row, 62, 12, 330, title,
+    lv_obj_t *name = iw_label(row, 62, 10, 330, title,
                               harmonia_font_cjk(), 2, LV_TEXT_ALIGN_LEFT);
     iw_scale_item_label(name, false);
-    iw_label(row, 62, 46, 344, desc, harmonia_font_cjk(), 5, LV_TEXT_ALIGN_LEFT);
-    iw_label(row, 408, 25, 30, ">", &lv_font_montserrat_24, 2, LV_TEXT_ALIGN_RIGHT);
+    iw_label(row, 62, 44, 344, desc, harmonia_font_cjk(), 5, LV_TEXT_ALIGN_LEFT);
+    iw_label(row, 408, 23, 30, ">", &lv_font_montserrat_24, 2, LV_TEXT_ALIGN_RIGHT);
 
     s_cells[id].obj = row;
     s_cells[id].name = title;
     s_cells[id].allow_in_mode = false;
-    iw_rect(s_grid_page, 20, y + 83, IW_W - 40, 1, 1);
+    iw_rect(s_grid_page, 20, y + IW_HOME_ROW_H - 1, IW_W - 40, 1, 1);
 }
 
 /* ------------------------------------------------------------------ */
@@ -699,6 +711,9 @@ static void iw_cell_click_cb(lv_event_t *e)
     case IW_CELL_RECORDER:
         harmonia_recorder_ui_open();
         break;
+    case IW_CELL_WIFI:
+        harmonia_wifi_transfer_ui_open();
+        break;
     case IW_CELL_RESTART:
     default:
         inner_world_ui_request_restart();
@@ -735,15 +750,17 @@ static void iw_grid_page_create(void)
     iw_label(s_grid_page, 20, 88, 420, "独占工作模式 / EXCLUSIVE MODES",
              harmonia_font_cjk(), 4, LV_TEXT_ALIGN_LEFT);
 
-    /* 两个工作模式：与播放设置的黑色大字行、细分隔线保持同一语言。 */
-    iw_home_row_add(IW_CELL_UAC, 118, LV_SYMBOL_AUDIO, "USB声卡",
+    /* 四个飞地入口：与播放设置的大字行、细分隔线保持同一语言。 */
+    iw_home_row_add(IW_CELL_UAC, 112, LV_SYMBOL_AUDIO, "USB声卡",
                     "将本机作为电脑的外置 USB 声卡播放音乐");
-    iw_home_row_add(IW_CELL_USB_MSC, 202, LV_SYMBOL_USB, "USB存储",
+    iw_home_row_add(IW_CELL_USB_MSC, 182, LV_SYMBOL_USB, "USB存储",
                     "把存储卡作为 U 盘连接电脑，传输歌曲文件");
-    iw_home_row_add(IW_CELL_RECORDER, 286, NULL, "录音机",
+    iw_home_row_add(IW_CELL_RECORDER, 252, NULL, "录音机",
                     "录制语音备忘，支持暂停、回放与管理列表");
+    iw_home_row_add(IW_CELL_WIFI, 322, NULL, "WiFi 传歌",
+                    "手机扫码连接，通过网页向存储卡传输歌曲");
 
-    iw_label(s_grid_page, 20, 378, 420,
+    iw_label(s_grid_page, 20, 394, 420,
              "进入工作模式后，需重启才能切换。\n"
              "退出飞地将保存播放进度，并返回日常播放器。\n"
              "低电保护与充电状态由电源管理统一处理。",

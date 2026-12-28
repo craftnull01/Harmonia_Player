@@ -177,6 +177,8 @@ set(MAIN_SRCS_SYNC
     "ui/inner_world_ui.c"             # 两页骨架：状态栏 + 九宫格 + 模式管理
     "ui/recorder_icon.c"              # 录音机入口的橙色圆角线稿（38×34 ARGB8888）
     "ui/harmonia_recorder_ui.c"       # 录音机全屏界面：录音/回放/列表
+    "ui/wifi_icon.c"                  # Wi-Fi 传歌入口的橙色弧点线稿（38×30 ARGB8888）
+    "ui/wifi_transfer_ui.c"           # Wi-Fi 传歌全屏界面：双二维码与手机上传反馈
     "ui/inner_world_play.c")          # 第 2 页：DAC 模式的播放界面
 
 # 三个分组合并：二合一后**全部**编进同一份固件（顺序与拆分时代保持一致，

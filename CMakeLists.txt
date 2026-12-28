@@ -50,6 +50,7 @@ set(COMPONENTS
     esp_lcd_touch_cst816           # core/hardware/touch.c（三型号运行时择优）
     esp_lcd_touch_cst820
     esp_lcd_touch_chsc6417
+    harmonia_wifi_transfer         # 飞地 Wi-Fi 传歌：SoftAP + 网页上传（独立组件显式依赖 esp_http_server）
 # ESP-DSP（2026-11-14 起改为**托管组件** espressif/esp-dsp 1.8.2，Apache-2.0，
     # 见 main/idf_component.yml；之前是 vendored 1.4.12 + CMake 裁剪）：
     # 蓝牙输出重采样用（core/hardware/audio/resampler.c 的 polyphase FIR
@@ -122,7 +123,7 @@ add_compile_options("-Wno-format")
 # 应用版本（写入 esp_app_desc_t，启动日志 / idf.py size / OTA 会读取）。
 # 不设置时 ESP-IDF 用 `git describe --tags`，会得到 "0.9.0.0_alpha_5-25-gb8c87c4-dirty"
 # 这类字符串，与设置页「关于」显示的 CONFIG_FIRMWARE_VERSION_STRING 不一致。
-set(PROJECT_VER "Harmonia Player v3.1.2")
+set(PROJECT_VER "Harmonia Player v3.1.3")
 
 project(Harmonia_Player)
 
