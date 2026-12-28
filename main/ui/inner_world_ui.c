@@ -360,14 +360,15 @@ static void iw_apply_mode_to_grid(void)
     }
 }
 
-/* 顶部右侧「回到交互域」按钮（文字按钮，暖纸底墨色描边）。 */
+/* 顶部右侧「回到交互域」按钮（文字按钮，暖纸底墨色描边）。
+   飞地主页、USB存储页和USB声卡页共用本实现，位置与样式只保留一处定义。 */
 static void iw_return_button_cb(lv_event_t *e)
 {
     (void)e;
     inner_world_ui_request_restart();
 }
 
-static void iw_return_button_create(lv_obj_t *parent)
+lv_obj_t *inner_world_ui_return_button_create(lv_obj_t *parent)
 {
     const int x = 288;
     const int y = 12;
@@ -394,7 +395,12 @@ static void iw_return_button_create(lv_obj_t *parent)
     lv_obj_set_style_transform_pivot_x(lbl, w / 2, 0);
     lv_obj_set_style_transform_pivot_y(lbl, 10, 0);
 
-    s_cells[IW_CELL_RESTART].obj = btn;
+    return btn;
+}
+
+static void iw_return_button_create(lv_obj_t *parent)
+{
+    s_cells[IW_CELL_RESTART].obj = inner_world_ui_return_button_create(parent);
     s_cells[IW_CELL_RESTART].name = IW_RETURN_TEXT;
     s_cells[IW_CELL_RESTART].allow_in_mode = true;
 }
@@ -499,41 +505,6 @@ static void iw_start_uac(void)
 /* USB存储（MSC）：独立的惰性全屏层                                     */
 /* ------------------------------------------------------------------ */
 
-/* 全屏层的「回到交互域」按钮与功能页同走一个确认流程 */
-static void iw_usb_restart_cb(lv_event_t *e)
-{
-    (void)e;
-    inner_world_ui_request_restart();
-}
-
-static void iw_usb_return_button_create(lv_obj_t *parent)
-{
-    const int x = 288;
-    const int y = 12;
-    const int w = 154;
-    const int h = 44;
-    lv_obj_t *btn = lv_obj_create(parent);
-    lv_obj_remove_style_all(btn);
-    lv_obj_set_pos(btn, x, y);
-    lv_obj_set_size(btn, w, h);
-    lv_obj_set_style_bg_color(btn, iw_col(0), 0);
-    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(btn, iw_col(1), LV_STATE_PRESSED);
-    lv_obj_set_style_border_color(btn, iw_col(2), 0);
-    lv_obj_set_style_border_width(btn, 2, 0);
-    lv_obj_set_style_border_opa(btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(btn, 0, 0);
-    lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(btn, iw_usb_restart_cb, LV_EVENT_CLICKED, NULL);
-
-    lv_obj_t *lbl = iw_label(btn, 0, 9, w, IW_RETURN_TEXT,
-                             harmonia_font_cjk(), 2, LV_TEXT_ALIGN_CENTER);
-    lv_obj_set_style_transform_zoom(lbl, 320, 0);
-    lv_obj_set_style_transform_pivot_x(lbl, w / 2, 0);
-    lv_obj_set_style_transform_pivot_y(lbl, 10, 0);
-}
-
 static void iw_usb_info_row(int y, int h, const char *name, const char *value,
                             lv_obj_t **value_out)
 {
@@ -573,7 +544,7 @@ static void usb_ui_create(void)
     lv_obj_set_style_transform_pivot_y(title, 0, 0);
     iw_label(s_usb_root, 21, 45, 260, "USB MASS STORAGE",
              &lv_font_montserrat_14, 4, LV_TEXT_ALIGN_LEFT);
-    iw_usb_return_button_create(s_usb_root);
+    inner_world_ui_return_button_create(s_usb_root);
     iw_rect(s_usb_root, 0, 78, IW_W, 2, 2);
 
     iw_label(s_usb_root, 20, 98, 420, "连接状态",

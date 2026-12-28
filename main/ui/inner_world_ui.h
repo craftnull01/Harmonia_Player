@@ -2,6 +2,8 @@
 
 #include <stdbool.h>
 
+#include "lvgl.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -56,7 +58,18 @@ void inner_world_ui_set_mode(iw_mode_t mode);
 
 /** @brief 当前模式 */
 
-/** @brief 弹「返回交互域」确认框（九宫格第 9 格与播放页按钮共用） */
+/**
+ * @brief 创建飞地顶部右侧的「回到交互域」按钮
+ *
+ * 飞地主页、USB存储页与USB声卡页共用同一控件：位置、暖纸底墨色描边、
+ * 按下样式与确认重启流程始终一致。回调只弹出确认框，不直接重启。
+ *
+ * @param parent 页面的全屏根容器
+ * @return 创建的按钮对象
+ */
+lv_obj_t *inner_world_ui_return_button_create(lv_obj_t *parent);
+
+/** @brief 弹「返回交互域」确认框（飞地主页、USB存储页与USB声卡页共用） */
 void inner_world_ui_request_restart(void);
 
 #ifdef __cplusplus

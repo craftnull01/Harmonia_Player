@@ -169,6 +169,8 @@ lv_obj_t *inner_world_play_page_create(lv_obj_t *tv)
     s_title = header_title;
     iwp_label(page, IWP_PAD_X + 1, 45, 400, "USB AUDIO CLASS 2",
               &lv_font_montserrat_14, 4, LV_TEXT_ALIGN_LEFT);
+    /* 与「USB存储」页共用控件：位置、样式及确认后重启的逻辑完全一致。 */
+    inner_world_ui_return_button_create(page);
     iwp_rect(page, 0, 78, EXAMPLE_LCD_H_RES, 2, 2);
 
     iwp_label(page, IWP_PAD_X, 98, 420, "电脑连接状态",
