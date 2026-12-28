@@ -102,7 +102,7 @@ python "$env:IDF_PATH\tools\idf.py" -B build/release `
 
 本项目只构建并输出 release 固件，不输出 debug 固件。产物为
 `build/release/Harmonia_Player.bin`。**v3.1.3 起分区表有变化**：为容纳 Wi-Fi
-传歌（热点、HTTP 服务和二维码），factory 区由 `0x3E0000` 扩为 `0x5F0000`。
+传歌（热点、HTTP 服务和二维码），factory 区由 `0x400000` 扩为 `0x5F0000`。
 从 v3.1.2 或更早版本升级时不能只写旧布局下的应用；请整片刷写完整镜像，或
 先写新分区表、再写应用（后者保留 NVS 设置与位于 `0x600000` 的字体分区）：
 
