@@ -298,6 +298,31 @@ static void bt_switch_timer_cb(void *arg)
     }
 }
 
+/* 经典蓝牙同一控制器里，inquiry 会占用收发时隙。实测在搜索刚点选设备后
+ * 立即连接并起流，inquiry 还会在后台持续约 10 秒，期间 A2DP 编码器发送
+ * 队列连续溢出，最终 supervision timeout 断链。配对/链路建立和开始播放
+ * 前必须先把 discovery 停下来，等控制器确认 STOPPED 后再继续。 */
+static void bt_cancel_discovery_for_audio(const char *reason)
+{
+    if (!s_scanning) {
+        return;
+    }
+    esp_err_t err = esp_bt_gap_cancel_discovery();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "cancel discovery before %s failed: %s",
+                 reason, esp_err_to_name(err));
+        return;
+    }
+    for (int i = 0; i < 100 && s_scanning; ++i) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (s_scanning) {
+        ESP_LOGW(TAG, "discovery still active before %s", reason);
+    } else {
+        ESP_LOGI(TAG, "discovery stopped before %s", reason);
+    }
+}
+
 /* 连接成功后的重活（bt_svc 任务上下文）：应用设备音量/EQ、切换输出、起流 */
 static void bt_link_up(const uint8_t bda[6])
 {
@@ -316,6 +341,7 @@ static void bt_link_up(const uint8_t bda[6])
         }
         ESP_LOGI(TAG, "switch: cancelled, a link is already up");
     }
+    bt_cancel_discovery_for_audio("link up");
     int idx = bt_store_find(bda);
     if (idx < 0) {
         char name[BT_STORE_NAME_MAX];
@@ -1171,6 +1197,7 @@ static void bt_handle_cmd(const bt_cmd_t *cmd)
         if (!s_stack_up) {
             break;
         }
+        bt_cancel_discovery_for_audio("pair");
         int idx = bt_store_find(cmd->bda);
         if (idx < 0) {
             if (bt_store_count() >= BT_STORE_MAX_DEVICES) {
@@ -1213,6 +1240,7 @@ static void bt_handle_cmd(const bt_cmd_t *cmd)
         if (!s_connected || s_streaming || s_stream_pending) {
             break;
         }
+        bt_cancel_discovery_for_audio("stream start");
         s_stream_pending = true;
         esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY);
         break;
