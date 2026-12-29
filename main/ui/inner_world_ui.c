@@ -19,6 +19,7 @@
 #include "ui/recorder_icon.h"
 #include "ui/toast.h"
 #include "ui/wifi_icon.h"
+#include "ui/wifi_local_ui.h"
 #include "ui/wifi_transfer_ui.h"
 
 #include "esp_log.h"
@@ -196,8 +197,9 @@ static const char *iw_mode_name(iw_mode_t mode)
    的 pop-free 掉电序列；最后 audio_shutdown 关耳放/ASP/晶振/I2S。 */
 static void iw_shutdown_before_switch(void)
 {
-    /* Wi-Fi 传歌可能正在启停或上传，先同步收回后台任务并关闭射频。 */
+    /* 本地 WiFi 连接与传歌热点可能正在启停，先同步收回后台任务并关闭射频。 */
     harmonia_wifi_transfer_ui_shutdown();
+    harmonia_wifi_local_ui_shutdown();
     /* 录音和回放共用音频输出，先停止并等待后台任务收尾，再关闭 USB/DAC。 */
     harmonia_recorder_ui_shutdown();
     if (usb_uac_is_active()) {
@@ -712,7 +714,7 @@ static void iw_cell_click_cb(lv_event_t *e)
         harmonia_recorder_ui_open();
         break;
     case IW_CELL_WIFI:
-        harmonia_wifi_transfer_ui_open();
+        harmonia_wifi_local_ui_open();
         break;
     case IW_CELL_RESTART:
     default:

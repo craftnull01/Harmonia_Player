@@ -28,9 +28,11 @@ static const char *TAG = "wifi_transfer";
  *
  * 设计要点：
  *  - 只用一个 HTTP 服务器任务和一个小缓冲：上传边收边写，不在 RAM 里缓存整首歌。
- *  - 上传先写根目录临时文件，完整收完再 rename；断线/失败/服务关闭都会清理半成品。
- *  - 目的地严格限制在 mount_point 根目录的普通文件名内，不接受路径、隐藏文件、
- *    FAT 保留字符或不支持的扩展名；不覆盖同名文件。
+ *  - /list 浏览 SD 卡全部内容（目录 + 文件），网页端可逐级切换目录；
+ *    浏览到的目录即传歌目标，上传默认写入该目录（未选择时为根目录）。
+ *  - 上传先写目标目录临时文件，完整收完再 rename；断线/失败/服务关闭都会清理半成品。
+ *  - 目的地严格限制在 mount_point 之下的普通目录与文件名内，不接受绝对路径、
+ *    上级目录穿越、隐藏文件、FAT 保留字符或不支持的扩展名；不覆盖同名文件。
  *  - Wi-Fi 配置只驻留 RAM，绝不写/擦除 NVS；关闭页面时同时停止 HTTP 与射频。
  */
 
@@ -38,6 +40,7 @@ static const char *TAG = "wifi_transfer";
 #define WT_QUERY_MAX      560
 #define WT_RAW_NAME_MAX   512
 #define WT_PATH_MAX       520
+#define WT_REL_MAX        400
 #define WT_JSON_MAX       1024
 #define WT_UPLOAD_CHUNK   8192
 #define WT_MAX_UPLOAD     ((uint64_t)1u << 30)   /* 单文件上限 1 GiB */
@@ -158,6 +161,106 @@ static bool wt_extract_name(httpd_req_t *req, char *out, size_t out_size,
     return wt_url_decode(raw_out, out, out_size);
 }
 
+/*
+ * 校验并规范化“相对目录”：拒绝绝对路径、"."/".."、反斜杠与 FAT 保留字符；
+ * 输入为空串代表 SD 卡根目录。返回的 rel 不带首尾 '/'，组件间用 '/' 分隔。
+ */
+static bool wt_validate_rel(const char *in, char *out, size_t out_size)
+{
+    if (in == NULL || in[0] == '\0') {
+        if (out_size == 0) {
+            return false;
+        }
+        out[0] = '\0';
+        return true;
+    }
+    size_t used = 0;
+    const char *p = in;
+    while (*p != '\0') {
+        while (*p == '/') {
+            p++;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        const char *start = p;
+        while (*p != '\0' && *p != '/') {
+            p++;
+        }
+        const size_t clen = (size_t)(p - start);
+        if (clen == 1 && start[0] == '.') {
+            return false;
+        }
+        if (clen == 2 && start[0] == '.' && start[1] == '.') {
+            return false;
+        }
+        for (size_t i = 0; i < clen; i++) {
+            const unsigned char c = (unsigned char)start[i];
+            if (c < 0x20 || c == 0x7f || c == '\\' || c == ':' || c == '*' ||
+                c == '?' || c == '"' || c == '<' || c == '>' || c == '|') {
+                return false;
+            }
+        }
+        if (used + clen + 2 > out_size) {
+            return false;
+        }
+        if (used > 0) {
+            out[used++] = '/';
+        }
+        memcpy(out + used, start, clen);
+        used += clen;
+    }
+    out[used] = '\0';
+    return true;
+}
+
+/* 从查询串提取某个键的相对目录；无查询串或无该键时视为根目录（返回 true）。 */
+static bool wt_extract_rel(httpd_req_t *req, const char *key,
+                           char *out, size_t out_size)
+{
+    out[0] = '\0';
+    if (httpd_req_get_url_query_len(req) <= 0) {
+        return true;
+    }
+    char query[WT_QUERY_MAX];
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK) {
+        return false;
+    }
+    char raw[WT_RAW_NAME_MAX];
+    if (httpd_query_key_value(query, key, raw, sizeof(raw)) != ESP_OK) {
+        return true;
+    }
+    if (raw[0] == '\0') {
+        /* 显式空值（如 "/list?path="）同样代表根目录 */
+        out[0] = '\0';
+        return true;
+    }
+    char decoded[WT_RAW_NAME_MAX];
+    if (!wt_url_decode(raw, decoded, sizeof(decoded))) {
+        return false;
+    }
+    return wt_validate_rel(decoded, out, out_size);
+}
+
+/* 拼接挂载点下的路径：rel 为空时生成 "mount/name"，否则 "mount/rel/name"。 */
+static bool wt_make_path(char *path, size_t cap, const char *rel, const char *name)
+{
+    int n;
+    if (rel == NULL || rel[0] == '\0') {
+        n = snprintf(path, cap, "%s/%s", s_mount, name);
+    } else {
+        n = snprintf(path, cap, "%s/%s/%s", s_mount, rel, name);
+    }
+    return n > 0 && (size_t)n < cap;
+}
+
+/* 目录名是否可展示/进入（去掉 . 与 ..）。 */
+static bool wt_dir_name_ok(const char *name)
+{
+    return name != NULL && name[0] != '\0' && strcmp(name, ".") != 0 &&
+           strcmp(name, "..") != 0;
+}
+
 static esp_err_t wt_send_json(httpd_req_t *req, const char *status,
                               const char *json)
 {
@@ -234,31 +337,67 @@ static size_t wt_json_escape(char *out, size_t cap, const char *s)
     return j;
 }
 
+/* 目录列表：/list?path=相对目录，返回该目录下的全部内容（目录在前由前端排序）。 */
 static esp_err_t wt_list_get(httpd_req_t *req)
 {
-    DIR *dir = opendir(s_mount);
+    char rel[WT_REL_MAX + 1];
+    if (!wt_extract_rel(req, "path", rel, sizeof(rel))) {
+        return wt_send_error(req, "400 Bad Request", "目录路径无效");
+    }
+
+    char base[WT_PATH_MAX];
+    if (!wt_make_path(base, sizeof(base), rel, "")) {
+        return wt_send_error(req, "400 Bad Request", "路径过长");
+    }
+    /* 去掉尾部 '/'：根目录时退回到挂载点本身。 */
+    size_t base_len = strlen(base);
+    if (base_len > 1 && base[base_len - 1] == '/') {
+        base[base_len - 1] = '\0';
+    }
+
+    DIR *dir = opendir(base);
     if (dir == NULL) {
-        ESP_LOGE(TAG, "opendir(%s) failed: errno=%d", s_mount, errno);
-        return wt_send_error(req, "500 Internal Server Error", "存储卡不可访问");
+        ESP_LOGW(TAG, "opendir(%s) failed: errno=%d", base, errno);
+        return wt_send_error(req, "404 Not Found", "目录不存在或不可访问");
+    }
+
+    char parent[WT_REL_MAX + 1];
+    strlcpy(parent, rel, sizeof(parent));
+    char *slash = strrchr(parent, '/');
+    if (slash != NULL) {
+        *slash = '\0';
+    } else {
+        parent[0] = '\0';
+    }
+
+    char head[WT_JSON_MAX];
+    const int hn = snprintf(head, sizeof(head), "{\"ok\":true,\"path\":\"%s\",\"parent\":\"%s\",\"entries\":[",
+                            rel, parent);
+    if (hn <= 0 || (size_t)hn >= sizeof(head)) {
+        closedir(dir);
+        return wt_send_error(req, "500 Internal Server Error", "路径过长");
     }
 
     httpd_resp_set_type(req, "application/json; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    esp_err_t err = httpd_resp_sendstr_chunk(req, "[");
+    esp_err_t err = httpd_resp_sendstr_chunk(req, head);
     bool first = true;
     struct dirent *entry;
     while (err == ESP_OK && (entry = readdir(dir)) != NULL) {
         const char *name = entry->d_name;
-        if (name == NULL || name[0] == '.' || !wt_is_allowed_ext(name)) {
+        if (!wt_dir_name_ok(name)) {
             continue;
         }
         char full[WT_PATH_MAX];
-        const int pn = snprintf(full, sizeof(full), "%s/%s", s_mount, name);
-        if (pn <= 0 || (size_t)pn >= sizeof(full)) {
+        if (!wt_make_path(full, sizeof(full), rel, name)) {
             continue;
         }
         struct stat st;
-        if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) {
+        if (stat(full, &st) != 0) {
+            continue;
+        }
+        const bool is_dir = S_ISDIR(st.st_mode);
+        if (!is_dir && !S_ISREG(st.st_mode)) {
             continue;
         }
         char item[WT_JSON_MAX];
@@ -269,14 +408,18 @@ static esp_err_t wt_list_get(httpd_req_t *req)
         size_t used = (size_t)n;
         wt_json_escape(item + used, sizeof(item) - used - 80, name);
         used = strlen(item);
-        snprintf(item + used, sizeof(item) - used, "\",\"size\":%llu}",
-                 (unsigned long long)st.st_size);
+        if (is_dir) {
+            snprintf(item + used, sizeof(item) - used, "\",\"dir\":true,\"size\":0}");
+        } else {
+            snprintf(item + used, sizeof(item) - used, "\",\"dir\":false,\"size\":%llu}",
+                     (unsigned long long)st.st_size);
+        }
         err = httpd_resp_sendstr_chunk(req, item);
         first = false;
     }
     closedir(dir);
     if (err == ESP_OK) {
-        err = httpd_resp_sendstr_chunk(req, "]");
+        err = httpd_resp_sendstr_chunk(req, "]}");
     }
     if (err == ESP_OK) {
         err = httpd_resp_sendstr_chunk(req, NULL);
@@ -298,9 +441,26 @@ static esp_err_t wt_delete_handler(httpd_req_t *req)
     if (bad != NULL) {
         return wt_send_error(req, "400 Bad Request", bad);
     }
+    char rel[WT_REL_MAX + 1];
+    if (!wt_extract_rel(req, "dir", rel, sizeof(rel))) {
+        return wt_send_error(req, "400 Bad Request", "目录路径无效");
+    }
+    char dir_path[WT_PATH_MAX];
+    if (rel[0] != '\0') {
+        if (!wt_make_path(dir_path, sizeof(dir_path), rel, "")) {
+            return wt_send_error(req, "400 Bad Request", "路径过长");
+        }
+        size_t dl = strlen(dir_path);
+        if (dl > 1 && dir_path[dl - 1] == '/') {
+            dir_path[dl - 1] = '\0';
+        }
+        struct stat dst;
+        if (stat(dir_path, &dst) != 0 || !S_ISDIR(dst.st_mode)) {
+            return wt_send_error(req, "404 Not Found", "目录不存在");
+        }
+    }
     char path[WT_PATH_MAX];
-    const int pn = snprintf(path, sizeof(path), "%s/%s", s_mount, name);
-    if (pn <= 0 || (size_t)pn >= sizeof(path)) {
+    if (!wt_make_path(path, sizeof(path), rel, name)) {
         return wt_send_error(req, "400 Bad Request", "路径过长");
     }
     struct stat st;
@@ -333,6 +493,24 @@ static esp_err_t wt_upload_handler(httpd_req_t *req)
     if (bad != NULL) {
         return wt_upload_error(req, "400 Bad Request", bad);
     }
+    char rel[WT_REL_MAX + 1];
+    if (!wt_extract_rel(req, "dir", rel, sizeof(rel))) {
+        return wt_upload_error(req, "400 Bad Request", "目录路径无效");
+    }
+    if (rel[0] != '\0') {
+        char dir_path[WT_PATH_MAX];
+        if (!wt_make_path(dir_path, sizeof(dir_path), rel, "")) {
+            return wt_upload_error(req, "400 Bad Request", "路径过长");
+        }
+        size_t dl = strlen(dir_path);
+        if (dl > 1 && dir_path[dl - 1] == '/') {
+            dir_path[dl - 1] = '\0';
+        }
+        struct stat dst;
+        if (stat(dir_path, &dst) != 0 || !S_ISDIR(dst.st_mode)) {
+            return wt_upload_error(req, "404 Not Found", "上传目录不存在");
+        }
+    }
     if (req->content_len <= 0) {
         return wt_upload_error(req, "400 Bad Request", "文件内容为空");
     }
@@ -348,12 +526,10 @@ static esp_err_t wt_upload_handler(httpd_req_t *req)
 
     char final_path[WT_PATH_MAX];
     char temp_path[WT_PATH_MAX];
-    int n = snprintf(final_path, sizeof(final_path), "%s/%s", s_mount, name);
-    if (n <= 0 || (size_t)n >= sizeof(final_path)) {
+    if (!wt_make_path(final_path, sizeof(final_path), rel, name)) {
         return wt_upload_error(req, "400 Bad Request", "路径过长");
     }
-    n = snprintf(temp_path, sizeof(temp_path), "%s/%s", s_mount, WT_TEMP_NAME);
-    if (n <= 0 || (size_t)n >= sizeof(temp_path)) {
+    if (!wt_make_path(temp_path, sizeof(temp_path), rel, WT_TEMP_NAME)) {
         return wt_send_error(req, "500 Internal Server Error", "路径过长");
     }
 
@@ -473,6 +649,54 @@ static const httpd_uri_t s_uri_delete = {
     .handler = wt_delete_handler,
 };
 
+/* 启动网页传歌 HTTP 服务（不触碰 Wi-Fi）。失败时不留下 httpd 实例；
+   调用方负责在失败时收回已启动的射频。 */
+static esp_err_t wt_start_httpd(const char *mount_point)
+{
+    strlcpy(s_mount, mount_point, sizeof(s_mount));
+    s_uploading = false;
+    s_upload_received = 0;
+    s_upload_total = 0;
+    s_upload_success_count = 0;
+    s_upload_failure_count = 0;
+    s_upload_name[0] = '\0';
+
+    esp_err_t stop_err = ESP_OK;
+    if (s_httpd != NULL) {
+        stop_err = httpd_stop(s_httpd);
+        s_httpd = NULL;
+    }
+    if (stop_err != ESP_OK) {
+        ESP_LOGW(TAG, "old httpd_stop: %s", esp_err_to_name(stop_err));
+        stop_err = ESP_OK;
+    }
+
+    httpd_config_t hcfg = HTTPD_DEFAULT_CONFIG();
+    hcfg.stack_size = 9216;
+    hcfg.max_open_sockets = 4;
+    hcfg.lru_purge_enable = true;
+    hcfg.recv_wait_timeout = 15;
+    hcfg.send_wait_timeout = 10;
+    hcfg.max_uri_handlers = 8;
+    esp_err_t err = httpd_start(&s_httpd, &hcfg);
+    if (err == ESP_OK) err = httpd_register_uri_handler(s_httpd, &s_uri_root);
+    if (err == ESP_OK) err = httpd_register_uri_handler(s_httpd, &s_uri_favicon);
+    if (err == ESP_OK) err = httpd_register_uri_handler(s_httpd, &s_uri_list);
+    if (err == ESP_OK) err = httpd_register_uri_handler(s_httpd, &s_uri_upload);
+    if (err == ESP_OK) err = httpd_register_uri_handler(s_httpd, &s_uri_delete);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "HTTP server start failed: %s", esp_err_to_name(err));
+        if (s_httpd != NULL) {
+            httpd_stop(s_httpd);
+            s_httpd = NULL;
+        }
+        return err;
+    }
+
+    s_running = true;
+    return ESP_OK;
+}
+
 esp_err_t harmonia_wifi_transfer_start(const char *mount_point,
                                        const char *ssid,
                                        const char *password)
@@ -556,43 +780,8 @@ esp_err_t harmonia_wifi_transfer_start(const char *mount_point,
         return err;
     }
 
-    strlcpy(s_mount, mount_point, sizeof(s_mount));
-    s_uploading = false;
-    s_upload_received = 0;
-    s_upload_total = 0;
-    s_upload_success_count = 0;
-    s_upload_failure_count = 0;
-    s_upload_name[0] = '\0';
-
-    esp_err_t stop_err = ESP_OK;
-    if (s_httpd != NULL) {
-        stop_err = httpd_stop(s_httpd);
-        s_httpd = NULL;
-    }
-    if (stop_err != ESP_OK) {
-        ESP_LOGW(TAG, "old httpd_stop: %s", esp_err_to_name(stop_err));
-        stop_err = ESP_OK;
-    }
-
-    httpd_config_t hcfg = HTTPD_DEFAULT_CONFIG();
-    hcfg.stack_size = 9216;
-    hcfg.max_open_sockets = 4;
-    hcfg.lru_purge_enable = true;
-    hcfg.recv_wait_timeout = 15;
-    hcfg.send_wait_timeout = 10;
-    hcfg.max_uri_handlers = 8;
-    err = httpd_start(&s_httpd, &hcfg);
-    if (err == ESP_OK) err = httpd_register_uri_handler(s_httpd, &s_uri_root);
-    if (err == ESP_OK) err = httpd_register_uri_handler(s_httpd, &s_uri_favicon);
-    if (err == ESP_OK) err = httpd_register_uri_handler(s_httpd, &s_uri_list);
-    if (err == ESP_OK) err = httpd_register_uri_handler(s_httpd, &s_uri_upload);
-    if (err == ESP_OK) err = httpd_register_uri_handler(s_httpd, &s_uri_delete);
+    err = wt_start_httpd(mount_point);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "HTTP server start failed: %s", esp_err_to_name(err));
-        if (s_httpd != NULL) {
-            httpd_stop(s_httpd);
-            s_httpd = NULL;
-        }
         esp_wifi_stop();
         s_wifi_started = false;
         esp_wifi_deinit();
@@ -600,9 +789,34 @@ esp_err_t harmonia_wifi_transfer_start(const char *mount_point,
         return err;
     }
 
-    s_running = true;
     ESP_LOGI(TAG, "ready: ssid=%s, url=%s, dir=%s", ssid,
              HARMONIA_WIFI_TRANSFER_URL, s_mount);
+    return ESP_OK;
+}
+
+esp_err_t harmonia_wifi_transfer_start_server_only(const char *mount_point)
+{
+    if (s_running) {
+        return ESP_OK;
+    }
+    if (mount_point == NULL || mount_point[0] == '\0' ||
+        strlen(mount_point) >= sizeof(s_mount) - 1) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    DIR *check = opendir(mount_point);
+    if (check == NULL) {
+        ESP_LOGE(TAG, "mount '%s' unavailable: errno=%d", mount_point, errno);
+        return ESP_ERR_NOT_FOUND;
+    }
+    closedir(check);
+
+    /* 不触碰 Wi-Fi：STA 已由“连接本地WiFi”建立，HTTP 直接跑在现有网络栈上。 */
+    s_stop_requested = false;
+    esp_err_t err = wt_start_httpd(mount_point);
+    if (err != ESP_OK) {
+        return err;
+    }
+    ESP_LOGI(TAG, "server-only ready: dir=%s", s_mount);
     return ESP_OK;
 }
 
@@ -632,6 +846,23 @@ esp_err_t harmonia_wifi_transfer_stop(void)
     s_upload_name[0] = '\0';
     ESP_LOGI(TAG, "stopped");
     return first_err;
+}
+
+esp_err_t harmonia_wifi_transfer_stop_server_only(void)
+{
+    s_stop_requested = true;
+    s_running = false;
+    esp_err_t err = ESP_OK;
+    if (s_httpd != NULL) {
+        err = httpd_stop(s_httpd);
+        s_httpd = NULL;
+    }
+    s_uploading = false;
+    s_upload_received = 0;
+    s_upload_total = 0;
+    s_upload_name[0] = '\0';
+    ESP_LOGI(TAG, "server-only stopped");
+    return err;
 }
 
 bool harmonia_wifi_transfer_is_running(void)

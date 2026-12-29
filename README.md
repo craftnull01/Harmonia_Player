@@ -33,7 +33,7 @@ FAKE POD NANO PRO 是 OSPTEK 推出的口袋 Hi-Fi 开发套件，本仓库对�
 
 # Harmonia Player
 
-> 当前正式版本：**Harmonia Player v3.1.6**（2026-12-29） · [发布说明](RELEASE_NOTES_3.1.6.md)
+> 当前正式版本：**Harmonia Player v3.1.7**（2026-12-29） · [发布说明](RELEASE_NOTES_3.1.7.md)
 
 基于 ESP32-S31 / FakePodNano Pro 的 Harmonia Grid 4.0
 界面与音频优化工程。硬件、分区、字体包和原始播放器模块沿用上游，界面层重写为

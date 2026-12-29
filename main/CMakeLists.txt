@@ -178,6 +178,7 @@ set(MAIN_SRCS_SYNC
     "ui/recorder_icon.c"              # 录音机入口的橙色圆角线稿（38×34 ARGB8888）
     "ui/harmonia_recorder_ui.c"       # 录音机全屏界面：录音/回放/列表
     "ui/wifi_icon.c"                  # Wi-Fi 传歌入口的橙色弧点线稿（38×30 ARGB8888）
+    "ui/wifi_local_ui.c"              # Wi-Fi 传歌二级选择页：连接本地WiFi / 热点传歌
     "ui/wifi_transfer_ui.c"           # Wi-Fi 传歌全屏界面：双二维码与手机上传反馈
     "ui/inner_world_play.c")          # 第 2 页：DAC 模式的播放界面
 

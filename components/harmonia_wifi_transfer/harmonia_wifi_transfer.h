@@ -13,7 +13,8 @@ extern "C" {
  * @file harmonia_wifi_transfer.h
  * @brief 安全飞地 · Wi-Fi 传歌服务（SoftAP + 局域网网页上传）
  *
- * 网页和上传目标始终是 SD 卡根目录（/sdcard）。服务只在安全飞地内运行；
+ * 网页可浏览 SD 卡（/sdcard）全部内容并逐级切换目录；浏览到的目录即传歌目标，
+ * 上传文件写入该目录（未选择时写入根目录）。服务只在安全飞地内运行；
  * 退出页面、退出飞地或关机前必须先停止，关闭射频和 HTTP 任务。
  * 不使用 NVS 保存 Wi-Fi 配置，也不会擦除/改写系统 NVS。
  */
@@ -35,6 +36,22 @@ esp_err_t harmonia_wifi_transfer_start(const char *mount_point,
 
 /** @brief 停止传歌并彻底关闭 Wi-Fi；无运行时为空操作。 */
 esp_err_t harmonia_wifi_transfer_stop(void);
+
+/**
+ * @brief 仅启动网页传歌 HTTP 服务（不开 SoftAP）
+ *
+ * 供“连接本地WiFi”后使用：STA 连接已由 harmonia_local_wifi 建立，
+ * 本函数只把网页服务跑在现有网络栈上，同网段设备访问
+ * http://<STA IP> 即可传歌，页面与热点模式完全一致。
+ * 可重复调用；已在运行时直接返回 ESP_OK。
+ */
+esp_err_t harmonia_wifi_transfer_start_server_only(const char *mount_point);
+
+/**
+ * @brief 仅关闭网页传歌 HTTP 服务；不影响正在进行的 STA 连接。
+ * 无运行时为空操作。
+ */
+esp_err_t harmonia_wifi_transfer_stop_server_only(void);
 
 /** @brief 服务是否已就绪（AP + HTTP 都在运行）。 */
 bool harmonia_wifi_transfer_is_running(void);
