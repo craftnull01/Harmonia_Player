@@ -71,9 +71,10 @@ uint32_t lvgl_port_mux_count(void)
    （lvgl_port_set_touch_handle）写入，read_cb 读取；就绪前不给触摸数据 */
 static esp_lcd_touch_handle_t s_touch_handle = NULL;
 
-/* 绘制缓冲高度：屏幕高度的 1/10（460/10 = 46 行，LVGL 内部再对齐到偶数）。
-   每块 = 460 × 46 × 2B ≈ 41KB，双缓冲合计约 83KB **DMA 内存**
-   （这也是 LVGL 官方建议的最小值：≥ 1/10 屏）。
+/* 绘制缓冲高度：屏幕高度的 1/16（460/16 = 28 行，LVGL 内部再对齐到偶数）。
+   每块 = 460 × 28 × 2B ≈ 25KB，双缓冲实测约 51KB **DMA 内存**。
+   当前蓝牙/联网功能都把 DMA 池挤得很紧，优先保证 SD 卡读出与音频，
+   不能再用 LVGL 官方建议的 1/10 满额缓冲。
    ⚠ 历史：/10 曾把开机完成后的 DMA 池压到不足 3KB，SD 卡读操作的 DMA
    分配失败（`sdmmc_cmd: allocate_dma_buf: not enough mem`）→ 切歌被误判
    "坏曲"自动跳过，因此一度降到 /12（双缓冲 ≈68KB，DMA 稳态余量约 15KB）；
@@ -98,8 +99,15 @@ static esp_lcd_touch_handle_t s_touch_handle = NULL;
    usb_uac.c 的转换缓冲 7,698 B（`EXT_RAM_BSS_ATTR`），共腾出约 15.9 KB，
    于是把绘制缓冲改回 /10 拿回帧率。实测（交互域、BT 开、放歌，见
    IRAM_DMA_AUDIT.md §9）：/10 + 搬走两块静态后 sram/dma 与 /12 时相当，
-   BT 播放正常（编码器 under 0 / fail 0）。 */
-#define EXAMPLE_LVGL_BUF_HEIGHT        (EXAMPLE_LCD_V_RES / 10)
+   BT 播放正常（编码器 under 0 / fail 0）。
+
+   【2026-12-29 蓝牙配对后卡顿】/10 虽在“仅连旧耳机”的稳态测试里可用，
+   但打开经典蓝牙并扫描/配对后 DMA 碎片化，内部 DMA 只剩约 15B，
+   随之出现 sdmmc_cmd allocate_dma_buf 失败和播放卡顿。于是绘制缓冲
+   固定降到 /16，把 DMA 让给蓝牙控制器、SD 卡和音频；真机实测开蓝牙后
+   仍有约 39KB DMA 余量，关蓝牙后约 92KB。代价是刷新率降低，但蓝牙
+   音频播放优先。 */
+#define EXAMPLE_LVGL_BUF_HEIGHT        (EXAMPLE_LCD_V_RES / 16)
 
 /* 绘制缓冲的内存属性（2026-11-16 第二轮实验：CONFIG_UI_DRAW_BUF_IN_PSRAM）。
    默认 MALLOC_CAP_DMA（内部 RAM，SPI 可直发）；
@@ -548,10 +556,10 @@ void lvgl_port_init(esp_lcd_panel_handle_t panel_handle, esp_lcd_touch_handle_t 
     /* ⚠ 缓冲字节数向上取整到 64B：PPA（CONFIG_UI_PPA_ACCEL）要求 out.buffer 与
        out.buffer_size 都按 cache line 对齐，否则驱动内部 msync 会越过缓冲尾部。
        多出来的 <64 字节不会被 LVGL 当成一行（h = buf_size / stride 向下取整）。
-       ⚠ 分配**逐级回退**：先要 /10，DMA 连续块不够时自动降 /12、再降 /16，只打
+       ⚠ 分配**逐级回退**：先要 /16，DMA 连续块不够时自动降 /20、再降 /24，只打
        日志不 assert —— 两缓冲 + PPA 旋转 tile 一共要 3 块这么大的 DMA，开机时
-       连续块不够的概率不为零，宁可帧率降档也不能让整机起不来。 */
-    static const uint8_t k_buf_divs[] = { 10, 12, 16 };
+       连续块不够的概率不为零，宁可帧率再降档也不能让整机起不来。 */
+    static const uint8_t k_buf_divs[] = { 16, 20, 24 };
     for (size_t i = 0; i < sizeof(k_buf_divs) / sizeof(k_buf_divs[0]); i++) {
         const size_t bytes =
             ((size_t)EXAMPLE_LCD_H_RES * (EXAMPLE_LCD_V_RES / k_buf_divs[i])

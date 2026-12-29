@@ -171,16 +171,32 @@ esp_err_t bt_stack_start(const bt_stack_hooks_t *hooks)
     memset(pin_code, 0, sizeof(pin_code));
     esp_bt_gap_set_pin(pin_type, 0, pin_code);
 
-    /* 让策略先注册 A2DP/AVRCP 回调与数据回调（顺序与拆分前一致：注册在
-       profile init 之前），再初始化 profile。 */
+    /* 让策略先注册 A2DP/AVRCP 回调（顺序与拆分前一致：注册在 profile
+       init 之前），再初始化 profile。注册失败必须返回失败：否则会继续用
+       一个没有 A2DP 回调的协议栈，UI 却显示蓝牙已开启。 */
     if (s_hooks != NULL && s_hooks->register_callbacks != NULL) {
-        s_hooks->register_callbacks();
+        err = s_hooks->register_callbacks();
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "register profile callbacks failed: %s", esp_err_to_name(err));
+            esp_bluedroid_disable();
+            esp_bluedroid_deinit();
+            esp_bt_controller_disable();
+            esp_bt_controller_deinit();
+            s_hooks = NULL;
+            return err;
+        }
     }
 
     /* AVRCP CT：Source 用它同步耳机音量与播放控制。 */
     err = esp_avrc_ct_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "avrc ct init failed: %s", esp_err_to_name(err));
+        esp_bluedroid_disable();
+        esp_bluedroid_deinit();
+        esp_bt_controller_disable();
+        esp_bt_controller_deinit();
+        s_hooks = NULL;
+        return err;
     }
 
     /* A2DP 回调与数据回调由策略在 register_callbacks 里注册好，这里只做
@@ -188,6 +204,14 @@ esp_err_t bt_stack_start(const bt_stack_hooks_t *hooks)
     err = esp_a2d_source_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "a2d source init failed: %s", esp_err_to_name(err));
+        esp_avrc_ct_deinit();
+        vTaskDelay(pdMS_TO_TICKS(50));
+        esp_bluedroid_disable();
+        esp_bluedroid_deinit();
+        esp_bt_controller_disable();
+        esp_bt_controller_deinit();
+        s_hooks = NULL;
+        return err;
     }
 
     s_up = true;
@@ -204,16 +228,41 @@ void bt_stack_stop(void)
         return;
     }
 
-    /* ⚠ 关 host 之前必须**先反初始化 profile**：esp_bluedroid_deinit() 不会清
-       BTC 里 profile 的"已初始化"标志，不先 deinit 的话下次 init 会返回
-       ESP_ERR_INVALID_STATE（日志 btc_avrc_ct_init already initialized /
-       a2d source init failed）。顺序：AVRCP CT 先于 A2DP（btc_avrc_ct_deinit
-       会检查 g_a2dp_on_deinit）；deinit 是异步投递到 BTC 任务，必须留出执行
-       时间再关 host。 */
+    /* ⚠ 关 host 之前必须**等两个 profile 都真正 deinit 完**。
+       esp_a2d_source_deinit() 只是向 BTC 任务异步投递请求；如果 A2DP 还在
+       连接/关闭流程，BTC 会先挂起 g_a2dp_source_ongoing_deinit，等 AV 状态机
+       回到 IDLE 后才释放资源。此前固定 delay(300ms) 就关 host，实测连接中
+       关蓝牙时异步清理来不及执行，重开时依次报：
+         a2d register callback failed: ESP_ERR_INVALID_STATE
+         a2d source init failed: ESP_ERR_INVALID_STATE
+         source SBC/AAC SEP register: ESP_ERR_INVALID_STATE
+       于是开关显示已开却无法连接。这里轮询 profile 状态，确认 A2DP Source
+       已释放（a2d_src_inited=false）再关闭 Bluedroid。 */
     if (esp_bluedroid_get_status() == ESP_BLUEDROID_STATUS_ENABLED) {
-        esp_avrc_ct_deinit();
-        esp_a2d_source_deinit();
-        vTaskDelay(pdMS_TO_TICKS(300));
+        esp_err_t err = esp_avrc_ct_deinit();
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "avrc ct deinit: %s", esp_err_to_name(err));
+        }
+        err = esp_a2d_source_deinit();
+        if (err == ESP_OK) {
+            TickType_t start = xTaskGetTickCount();
+            esp_a2d_profile_status_t prof = {0};
+            bool released = false;
+            while ((xTaskGetTickCount() - start) < pdMS_TO_TICKS(3000)) {
+                memset(&prof, 0, sizeof(prof));
+                if (esp_a2d_get_profile_status(&prof) == ESP_OK && !prof.a2d_src_inited) {
+                    released = true;
+                    break;
+                }
+                vTaskDelay(pdMS_TO_TICKS(10));
+            }
+            if (!released) {
+                ESP_LOGE(TAG, "a2dp source deinit timeout (inited=%d)",
+                         (int)prof.a2d_src_inited);
+            }
+        } else {
+            ESP_LOGW(TAG, "a2d source deinit: %s", esp_err_to_name(err));
+        }
     }
 
     esp_bluedroid_disable();

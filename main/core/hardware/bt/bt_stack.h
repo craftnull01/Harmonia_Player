@@ -24,8 +24,10 @@ extern "C" {
  * 扫描模式），A2DP/AVRCP 的业务回调、状态机、命令队列由 `bt_service.c` 负责。
  *
  * ⚠ 关闭顺序纪律（踩坑记录）：AVRCP CT 必须先于 A2DP profile deinit，
- *   否则下次 `esp_avrc_ct_init()` / profile init 会返回 ESP_ERR_INVALID_STATE，
- *   表现为"关一次蓝牙就再也连不上"（详见 bt_stack_stop 注释）。
+ *   且必须等到 A2DP 的 DEINIT_SUCCESS（资源真正释放）后才能关闭 Bluedroid。
+ *   否则残留的 deinit 标志会让下次注册回调/profile init 返回
+ *   ESP_ERR_INVALID_STATE，表现为"关一次蓝牙就再也连不上"或开关失效
+ *   （详见 bt_stack_stop 注释）。
  */
 
 /** 蓝牙广播名（交互域耳机列表显示同名） */
@@ -39,7 +41,7 @@ typedef struct {
      * `esp_avrc_ct_register_callback`。顺序与拆分前完全一致（先注册回调、
      * 再 init profile）。
      */
-    void (*register_callbacks)(void);
+    esp_err_t (*register_callbacks)(void);
 
     /**
      * GAP 事件（只转发策略关心的：DISC_RES / DISC_STATE_CHANGED / AUTH_CMPL /
@@ -54,12 +56,12 @@ typedef struct {
  * 已启动时直接返回 ESP_OK（幂等）。
  *
  * @param hooks 事件钩子（可 NULL；内部只保存指针，须指向静态生命周期对象）
- * @return ESP_OK 成功；其它为控制器/Bluedroid/profile 初始化失败
+ * @return ESP_OK 成功；其它为控制器/Bluedroid/回调/profile 初始化失败
  */
 esp_err_t bt_stack_start(const bt_stack_hooks_t *hooks);
 
 /**
- * @brief 关闭协议栈（先 deinit 角色 profile，再关 Bluedroid/控制器）
+ * @brief 关闭协议栈（先 deinit 角色 profile 并等其真正完成，再关 Bluedroid/控制器）
  *
  * 幂等。调用前调用方应断开 A2DP 链路（本函数不主动断，避免误拆别人的连接）。
  */

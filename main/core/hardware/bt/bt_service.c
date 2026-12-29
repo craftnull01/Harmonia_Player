@@ -166,7 +166,7 @@ static void bt_connect_bda(const uint8_t bda[6]);
 static esp_err_t bt_source_stack_start(void);
 static void bt_source_stack_stop(void);
 /* Source 策略回调注册（bt_stack 在 profile init 前调用；定义在启动函数之后） */
-static void bt_source_register_callbacks(void);
+static esp_err_t bt_source_register_callbacks(void);
 
 static void bt_post(bt_cmd_type_t type, int idx, const uint8_t *bda,
                     const char *name, uint8_t vol)
@@ -1026,14 +1026,20 @@ static esp_err_t bt_source_stack_start(void)
    （那是内置编码器"拉 PCM"的口，此模式下会被静默忽略）：本机自己用
    bt_a2dp_encoder 编码，SEP 在 profile init 之后单独注册（见
    bt_a2dp_encoder_register_seps）。 */
-static void bt_source_register_callbacks(void)
+static esp_err_t bt_source_register_callbacks(void)
 {
-    esp_avrc_ct_register_callback(avrc_ct_cb);
+    esp_err_t err = esp_avrc_ct_register_callback(avrc_ct_cb);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "avrc register callback failed: %s", esp_err_to_name(err));
+        return err;
+    }
 
-    esp_err_t err = esp_a2d_register_callback(a2d_cb);
+    err = esp_a2d_register_callback(a2d_cb);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "a2d register callback failed: %s", esp_err_to_name(err));
+        return err;
     }
+    return ESP_OK;
 }
 
 static void bt_source_stack_stop(void)
@@ -1051,7 +1057,7 @@ static void bt_source_stack_stop(void)
     }
 
     /* profile deinit + host 关闭的顺序纪律已在 bt_stack_stop 内实现
-       （AVRCP CT 先于 A2DP、deinit 后留 300ms 给 BTC 任务）。 */
+       （AVRCP CT 先于 A2DP，并等待 A2DP Source 真正清理完成再关 host）。 */
     bt_stack_stop();
     bt_a2dp_encoder_stop();
     bt_a2dp_encoder_set_link(0, 0);
