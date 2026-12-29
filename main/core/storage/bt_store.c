@@ -17,6 +17,8 @@ static const char *TAG = "bt_store";
 /* NVS namespace（≤15 字符）与键名 */
 #define BT_NVS_NS        "btdev"
 #define BT_NVS_KEY_EN    "en"
+#define BT_NVS_KEY_CODEC "codec"
+#define BT_NVS_KEY_LDACQ "ldacq"
 /* 每个设备一个 key（d0~d4）：单条 272B，**不再需要 1.3KB 的落盘快照缓冲**
    （内部 RAM 紧张；nvs_set_blob 会在自己的锁内拷贝数据，栈上 272B 临时量足够） */
 static const char *const BT_SLOT_KEY[BT_STORE_MAX_DEVICES] = {
@@ -31,6 +33,10 @@ static bt_device_t s_dev[BT_STORE_MAX_DEVICES];
 
 /* 上次的蓝牙开关状态（默认关：新机/升级后开机不启动蓝牙栈） */
 static bool s_enabled = false;
+
+/* 全局编码偏好 / LDAC 音质（2026-12；默认自动 + 标准 660kbps） */
+static uint8_t s_codec_pref = BT_CODEC_PREF_AUTO;
+static uint8_t s_ldac_quality = BT_LDAC_QUALITY_SQ;
 
 /* 延迟落盘（设备音量高频调节） */
 static volatile bool    s_dirty = false;
@@ -124,6 +130,13 @@ void bt_store_init(void)
     if (nvs_get_u8(s_nvs, BT_NVS_KEY_EN, &en) == ESP_OK) {
         s_enabled = (en != 0);
     }
+    uint8_t v = 0;
+    if (nvs_get_u8(s_nvs, BT_NVS_KEY_CODEC, &v) == ESP_OK && v <= BT_CODEC_PREF_MAX) {
+        s_codec_pref = v;
+    }
+    if (nvs_get_u8(s_nvs, BT_NVS_KEY_LDACQ, &v) == ESP_OK && v <= BT_LDAC_QUALITY_MAX) {
+        s_ldac_quality = v;
+    }
 
     /* 逐槽读取（d0~d4）；长度不符视为旧布局/损坏，删掉该槽 */
     memset(s_dev, 0, sizeof(s_dev));
@@ -178,6 +191,52 @@ void bt_store_set_enabled(bool on)
     }
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "save bt_enabled failed: %s", esp_err_to_name(err));
+    }
+}
+
+uint8_t bt_store_get_codec_pref(void)
+{
+    return s_codec_pref;
+}
+
+void bt_store_set_codec_pref(uint8_t pref)
+{
+    if (pref > BT_CODEC_PREF_MAX) {
+        pref = BT_CODEC_PREF_AUTO;
+    }
+    s_codec_pref = pref;
+    if (!nvs_ready()) {
+        return;
+    }
+    esp_err_t err = nvs_set_u8(s_nvs, BT_NVS_KEY_CODEC, pref);
+    if (err == ESP_OK) {
+        err = nvs_commit(s_nvs);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "save bt codec pref failed: %s", esp_err_to_name(err));
+    }
+}
+
+uint8_t bt_store_get_ldac_quality(void)
+{
+    return s_ldac_quality;
+}
+
+void bt_store_set_ldac_quality(uint8_t quality)
+{
+    if (quality > BT_LDAC_QUALITY_MAX) {
+        quality = BT_LDAC_QUALITY_SQ;
+    }
+    s_ldac_quality = quality;
+    if (!nvs_ready()) {
+        return;
+    }
+    esp_err_t err = nvs_set_u8(s_nvs, BT_NVS_KEY_LDACQ, quality);
+    if (err == ESP_OK) {
+        err = nvs_commit(s_nvs);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "save ldac quality failed: %s", esp_err_to_name(err));
     }
 }
 

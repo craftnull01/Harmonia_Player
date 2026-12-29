@@ -160,6 +160,9 @@ static lv_obj_t *s_power_charge_text = NULL;
 static lv_obj_t *s_power_voltage_text = NULL;
 static lv_obj_t *s_bt_pair_value = NULL;
 static int s_bt_pair_shown = -1;
+static lv_obj_t *s_bt_codec_value = NULL;   /* 蓝牙编码行右侧值标签 */
+static lv_obj_t *s_bt_note = NULL;          /* 底部编码说明（当前编码 + LDAC 音质） */
+static char s_bt_note_last[96] = "";        /* 上次写入的说明文本 */
 /* 删除确认保存在遮罩下，确认回调关闭弹窗后还要靠它分发异步删除动作。 */
 static int s_bt_delete_idx = -1;
 static char s_bt_delete_name[BT_STORE_NAME_MAX];
@@ -193,6 +196,7 @@ enum {
     ACT_AUDIO_FILTER,
     ACT_AUDIO_UNLOCK,
     ACT_BT_TOGGLE,
+    ACT_BT_CODEC,
     ACT_BT_LIST,
     ACT_BT_SEARCH,
     ACT_BT_RESCAN,
@@ -1083,6 +1087,77 @@ static void hs_refresh_bt_state(bool force)
     harmonia_toggle_set_state(s_bt_state_toggle, on);
 }
 
+static const char *hs_codec_pref_name(uint8_t pref)
+{
+    switch (pref) {
+    case BT_CODEC_PREF_LDAC: return "LDAC";
+    case BT_CODEC_PREF_AAC:  return "AAC";
+    case BT_CODEC_PREF_SBC:  return "SBC";
+    default:                 return "自动";
+    }
+}
+
+static const char *hs_codec_type_name(uint8_t type)
+{
+    switch (type) {
+    case BT_A2DP_CODEC_LDAC: return "LDAC";
+    case BT_A2DP_CODEC_AAC:  return "AAC";
+    case BT_A2DP_CODEC_SBC:  return "SBC";
+    default:                 return "";
+    }
+}
+
+static const char *hs_ldac_quality_name(uint8_t q)
+{
+    switch (q) {
+    case BT_LDAC_QUALITY_HQ: return "音质优先 990k";
+    case BT_LDAC_QUALITY_MQ: return "连接优先 330k";
+    default:                 return "标准 660k";
+    }
+}
+
+/* 底部编码说明：连接设备后显示「当前编码」与「LDAC 音质」，
+   未连接时整体隐藏（对象存在与否随页面重建，见 hs_build_bluetooth）。 */
+static void hs_bt_note_update(void)
+{
+    if (s_bt_note == NULL) {
+        return;
+    }
+    char text[96];
+    text[0] = '\0';
+    if (bt_service_is_connected()) {
+        bt_a2dp_codec_info_t ci;
+        memset(&ci, 0, sizeof(ci));
+        if (bt_service_codec_info(&ci) && ci.type != BT_A2DP_CODEC_NONE) {
+            char cb[48];
+            if (ci.bitrate >= 1000) {
+                snprintf(cb, sizeof(cb), "%s %u kbps", hs_codec_type_name(ci.type),
+                         (unsigned)((ci.bitrate + 500u) / 1000u));
+            } else {
+                snprintf(cb, sizeof(cb), "%s", hs_codec_type_name(ci.type));
+            }
+            uint8_t pref = bt_service_get_codec_pref();
+            const char *q = (pref == BT_CODEC_PREF_AUTO || pref == BT_CODEC_PREF_LDAC)
+                                ? hs_ldac_quality_name(bt_service_get_ldac_quality())
+                                : "未启用";
+            snprintf(text, sizeof(text), "当前编码：%s\nLDAC 音质：%s", cb, q);
+        }
+    }
+    if (text[0] == '\0') {
+        if (s_bt_note_last[0] != '\0') {
+            s_bt_note_last[0] = '\0';
+            lv_obj_add_flag(s_bt_note, LV_OBJ_FLAG_HIDDEN);
+        }
+        return;
+    }
+    if (strcmp(s_bt_note_last, text) == 0) {
+        return;
+    }
+    snprintf(s_bt_note_last, sizeof(s_bt_note_last), "%s", text);
+    hs_label_set_text(s_bt_note, text);
+    lv_obj_remove_flag(s_bt_note, LV_OBJ_FLAG_HIDDEN);
+}
+
 static void hs_build_bluetooth(void)
 {
     hs_header("蓝牙", "BLUETOOTH");
@@ -1099,10 +1174,25 @@ static void hs_build_bluetooth(void)
     int count = bt_store_count();
     char val[48];
     snprintf(val, sizeof(val), "%d 台设备  >", count);
-    s_bt_pair_value = hs_row_text(144, 54, "配对设备", val, ACT_BT_LIST);
     s_bt_pair_shown = count;
+
+    s_bt_codec_value = NULL;
+    s_bt_note = NULL;
+    s_bt_note_last[0] = '\0';
+
     if (bt_service_is_enabled()) {
-        hs_row_text(198, 54, "搜索设备", "搜索  >", ACT_BT_SEARCH);
+        /* 蓝牙编码：开关下方，蓝牙开启后才显示；点击循环 自动 → LDAC → AAC → SBC */
+        s_bt_codec_value = hs_row_text(144, 54, "蓝牙编码",
+                                       hs_codec_pref_name(bt_service_get_codec_pref()),
+                                       ACT_BT_CODEC);
+        s_bt_pair_value = hs_row_text(198, 54, "配对设备", val, ACT_BT_LIST);
+        hs_row_text(252, 54, "搜索设备", "搜索  >", ACT_BT_SEARCH);
+        /* 底部说明区：与音频输出页说明相同的 90% 缩放说明字；连接设备后显示 */
+        s_bt_note = hs_note90(16, 316, 438, "", s_pal.ink);
+        lv_obj_add_flag(s_bt_note, LV_OBJ_FLAG_HIDDEN);
+        hs_bt_note_update();
+    } else {
+        s_bt_pair_value = hs_row_text(144, 54, "配对设备", val, ACT_BT_LIST);
     }
 }
 
@@ -1901,6 +1991,18 @@ static void hs_action_cb(lv_event_t *e)
         hs_rebuild();
         return;
     }
+    case ACT_BT_CODEC: {
+        uint8_t cur = bt_service_get_codec_pref();
+        uint8_t next = (cur >= BT_CODEC_PREF_MAX) ? BT_CODEC_PREF_AUTO
+                                                   : (uint8_t)(cur + 1);
+        bt_service_set_codec_pref(next);
+        char msg[64];
+        snprintf(msg, sizeof(msg), "蓝牙编码：%s%s", hs_codec_pref_name(next),
+                 bt_service_is_enabled() ? "（正在重连）" : "");
+        ui_toast_show(msg);
+        hs_label_set_text(s_bt_codec_value, hs_codec_pref_name(next));
+        return;
+    }
     case ACT_BT_LIST: hs_show_bt_list(); return;
     case ACT_BT_SEARCH: hs_show_bt_scan(); return;
     case ACT_BT_RESCAN:
@@ -1960,6 +2062,9 @@ void harmonia_settings_open(lv_obj_t *parent, void (*on_close)(void))
     s_bt_shown_on = -1;
     s_bt_pair_value = NULL;
     s_bt_pair_shown = -1;
+    s_bt_codec_value = NULL;
+    s_bt_note = NULL;
+    s_bt_note_last[0] = '\0';
     s_power_charge_text = NULL;
     s_power_voltage_text = NULL;
     s_theme_idx = config_store_get_ui_theme();
@@ -1999,6 +2104,7 @@ void harmonia_settings_tick(void)
             lv_label_set_text(s_bt_pair_value, val);
             s_bt_pair_shown = paired;
         }
+        hs_bt_note_update();
         if (s_modal_kind == HS_MODAL_BT_SCAN) {
             hs_bt_scan_update(false);
         }
@@ -2020,6 +2126,9 @@ void harmonia_settings_cleanup(void)
     s_bt_state_toggle = NULL;
     s_bt_pair_value = NULL;
     s_bt_pair_shown = -1;
+    s_bt_codec_value = NULL;
+    s_bt_note = NULL;
+    s_bt_note_last[0] = '\0';
     s_power_charge_text = NULL;
     s_power_voltage_text = NULL;
     s_time_date_text = NULL;

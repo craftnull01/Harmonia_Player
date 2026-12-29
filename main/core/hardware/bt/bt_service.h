@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "core/storage/bt_store.h"
+#include "core/hardware/audio/bt_a2dp_encoder.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -92,6 +93,19 @@ int bt_service_connected_rssi_delta(void);
 
 /** @brief 上次连接是否因耳机不支持 SBC/AAC 而失败（UI 可 Toast 提示） */
 bool bt_service_codec_unsupported(void);
+
+/** @brief 蓝牙编码偏好（BT_CODEC_PREF_*：自动 / LDAC / AAC / SBC，持久化 NVS） */
+uint8_t bt_service_get_codec_pref(void);
+/** @brief 设置编码偏好；蓝牙开启时会重启协议栈并按新偏好重新协商（异步） */
+void bt_service_set_codec_pref(uint8_t pref);
+
+/** @brief LDAC 音质档位（BT_LDAC_QUALITY_*：音质优先 / 标准 / 连接优先） */
+uint8_t bt_service_get_ldac_quality(void);
+/** @brief 设置 LDAC 音质档位；蓝牙开启时会重启协议栈生效（异步） */
+void bt_service_set_ldac_quality(uint8_t quality);
+
+/** @brief 当前生效编码器信息（UI 轮询显示“当前编码/码率”；未协商返回 false） */
+bool bt_service_codec_info(bt_a2dp_codec_info_t *out);
 
 /* ---------------- 连接 / 设备管理 ---------------- */
 

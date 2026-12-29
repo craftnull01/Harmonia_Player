@@ -9,6 +9,7 @@
 #include "core/hardware/audio/audio.h"
 #include "core/hardware/audio/bt_audio.h"
 #include "core/hardware/audio/bt_a2dp_encoder.h"
+#include "core/hardware/audio/bt_ldac_cie.h"
 #include "core/hardware/audio/eq.h"
 #include "core/hardware/bt/bt_stack.h"
 #include "core/storage/bt_store.h"
@@ -31,7 +32,7 @@
 
 static const char *TAG = "bt_service";
 
-#if defined(CONFIG_BT_A2DP_CODEC_AAC_ENABLED) && CONFIG_AUDIO_ENCODER_AAC_SUPPORT
+#if defined(CONFIG_BT_A2DP_CODEC_AAC_ENABLED) && CONFIG_BT_A2DP_CODEC_AAC_ENABLED
 #define BT_SVC_AAC_SUPPORTED 1
 #else
 #define BT_SVC_AAC_SUPPORTED 0
@@ -145,6 +146,7 @@ typedef enum {
     CMD_LINK_UP,
     CMD_LINK_DOWN,
     CMD_SET_OUT_FS,
+    CMD_RESTART_BT,
 } bt_cmd_type_t;
 
 typedef struct {
@@ -605,11 +607,13 @@ static void bt_service_gap_event(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_para
 /* A2DP 回调                                                            */
 /* ------------------------------------------------------------------ */
 
-/* 协商 SBC/AAC 参数：
+/* 协商 SBC/AAC/LDAC 参数：
+   LDAC（NON_A2DP 厂商 CIE）优先于 AAC/SBC——SEP 注册时 LDAC 的 seid 最小，
+   最终选哪个以耳机上报的 caps 为准；用户可在设置里限制编码偏好。
    SBC 优先 44.1kHz（与 CD 音源一致、多数耳机原生支持，避免重采样），其次 48kHz，
    最后 32kHz；都不支持则标记不支持。
    AAC（M24）按对端 caps 选 44.1k → 48k → 32k，声道 stereo → mono，
-   object type MPEG-4 LC → MPEG-2 LC；码率取对端上限与本地 SEP（192kbps）的较小值。 */
+   object type MPEG-4 LC → MPEG-2 LC；码率上限 256kbps。 */
 static void a2d_choose_pref(esp_a2d_conn_hdl_t hdl, const esp_a2d_mcc_t *caps)
 {
     if (caps == NULL) {
@@ -617,7 +621,41 @@ static void a2d_choose_pref(esp_a2d_conn_hdl_t hdl, const esp_a2d_mcc_t *caps)
         s_codec_unsupported = true;
         return;
     }
+    const uint8_t codec_pref = bt_a2dp_encoder_get_pref();
+
+    if (caps->type == ESP_A2D_MCT_NON_A2DP) {
+        if (!bt_ldac_cie_valid(caps->cie.vendor_info, false)) {
+            /* 其他厂商/未知 NON_A2DP 编码：跳过，不覆盖已确定的状态 */
+            ESP_LOGI(TAG, "ignore non-A2DP vendor codec");
+            return;
+        }
+        if (codec_pref != BT_CODEC_PREF_AUTO && codec_pref != BT_CODEC_PREF_LDAC) {
+            ESP_LOGI(TAG, "sink reports LDAC, skipped by codec preference %u",
+                     (unsigned)codec_pref);
+            return;
+        }
+        uint8_t caps_rate = caps->cie.vendor_info[6] & BT_LDAC_RATES;
+        if (caps_rate == 0) {
+            ESP_LOGW(TAG, "sink LDAC caps no 44.1k/48k support (0x%02x)",
+                     (unsigned)caps->cie.vendor_info[6]);
+            return;
+        }
+        uint8_t rate = (caps_rate & BT_LDAC_RATE_44100)
+                           ? BT_LDAC_RATE_44100 : BT_LDAC_RATE_48000;
+        /* 协议栈不支持通过 set_pref_mcc 设置 NON_A2DP 偏好；LDAC 已在
+           bt_a2dp_encoder_register_seps() 里作为 seid 0 优先注册，默认协商
+           就会选 LDAC（本事件到达说明当前选中的已是 LDAC）。 */
+        s_codec_unsupported = false;
+        ESP_LOGI(TAG, "pref LDAC accepted: %u Hz stereo (seid order negotiation)",
+                 rate == BT_LDAC_RATE_44100 ? 44100u : 48000u);
+        return;
+    }
     if (caps->type == ESP_A2D_MCT_M24) {
+        if (codec_pref == BT_CODEC_PREF_SBC || codec_pref == BT_CODEC_PREF_LDAC) {
+            ESP_LOGI(TAG, "sink reports AAC, skipped by codec preference %u",
+                     (unsigned)codec_pref);
+            return;
+        }
 #if BT_SVC_AAC_SUPPORTED
         const esp_a2d_cie_m24_t *a = &caps->cie.m24_info;
         uint8_t sf1 = 0;
@@ -645,8 +683,8 @@ static void a2d_choose_pref(esp_a2d_conn_hdl_t hdl, const esp_a2d_mcc_t *caps)
         }
         uint32_t br = ((uint32_t)(a->br1 & ESP_A2D_M24_CIE_BR1_MSK) << 16) |
                       ((uint32_t)a->br2 << 8) | (uint32_t)a->br3;
-        if (br == 0 || br > 192000u) {
-            br = 192000u;
+        if (br == 0 || br > 256000u) {
+            br = 256000u;
         }
         esp_a2d_mcc_t pref;
         memset(&pref, 0, sizeof(pref));
@@ -676,6 +714,11 @@ static void a2d_choose_pref(esp_a2d_conn_hdl_t hdl, const esp_a2d_mcc_t *caps)
     if (caps->type != ESP_A2D_MCT_SBC) {
         ESP_LOGE(TAG, "sink codec is not SBC (type=%d)", caps ? (int)caps->type : -1);
         s_codec_unsupported = true;
+        return;
+    }
+    if (codec_pref == BT_CODEC_PREF_AAC || codec_pref == BT_CODEC_PREF_LDAC) {
+        ESP_LOGI(TAG, "sink reports SBC, skipped by codec preference %u",
+                 (unsigned)codec_pref);
         return;
     }
     const esp_a2d_cie_sbc_t *s = &caps->cie.sbc_info;
@@ -825,6 +868,18 @@ static void a2d_cb(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param)
         a2d_choose_pref(param->a2d_report_snk_codec_caps_stat.conn_hdl,
                         &param->a2d_report_snk_codec_caps_stat.mcc);
         break;
+    case ESP_A2D_SEP_REG_STATE_EVT: {
+        /* SEP 注册是异步结果：注册失败会导致协商/播不出声，必须留下明确日志 */
+        esp_a2d_sep_reg_state_t st = param->a2d_sep_reg_stat.reg_state;
+        ESP_LOGI(TAG, "SEP register seid=%u: %s",
+                 (unsigned)param->a2d_sep_reg_stat.seid,
+                 st == ESP_A2D_SEP_REG_SUCCESS ? "ok" : "failed");
+        if (st != ESP_A2D_SEP_REG_SUCCESS) {
+            ESP_LOGE(TAG, "SEP seid=%u register failed (state %d)",
+                     (unsigned)param->a2d_sep_reg_stat.seid, (int)st);
+        }
+        break;
+    }
     case ESP_A2D_MEDIA_CTRL_ACK_EVT: {
         esp_a2d_media_ctrl_t cmd = param->media_ctrl_stat.cmd;
         bool ok = (param->media_ctrl_stat.status == ESP_A2D_MEDIA_CTRL_ACK_SUCCESS);
@@ -1142,8 +1197,10 @@ static void bt_handle_cmd(const bt_cmd_t *cmd)
 {
     switch (cmd->type) {
     case CMD_START:
+        /* 用户可能在启动过程中又把开关拨回去了（s_enabled=false）：
+           此时仍要把协议栈完整起来再交给排队的 CMD_STOP 关闭，
+           但绝不能在这里把 s_enabled 改回 true 覆盖用户意图。 */
         if (bt_source_stack_start() == ESP_OK) {
-            s_enabled = true;
             s_no_conn_since_us = 0;   /* 由任务循环按新开启状态重新开始 3 分钟计时 */
         } else {
             s_enabled = false;
@@ -1279,6 +1336,42 @@ static void bt_handle_cmd(const bt_cmd_t *cmd)
             audio_bt_set_out_fs(s_out_fs);
         }
         break;
+
+    case CMD_RESTART_BT: {
+        /* 编码偏好 / LDAC 音质变化：重启协议栈让 SEP 按新偏好重新注册，
+           并尝试回连之前已连接的耳机。 */
+        if (!s_stack_up) {
+            break;
+        }
+        bool was_conn = s_connected;
+        uint8_t bda[6];
+        memcpy(bda, s_peer_bda, 6);
+        ESP_LOGI(TAG, "restart stack for codec pref %u, ldac quality %u (was_conn=%d)",
+                 (unsigned)bt_a2dp_encoder_get_pref(),
+                 (unsigned)bt_store_get_ldac_quality(), (int)was_conn);
+        bt_pending_cancel();
+        if (s_connected) {
+            esp_a2d_source_disconnect(s_peer_bda);
+            for (int i = 0; i < 150 && s_connected; i++) {
+                vTaskDelay(pdMS_TO_TICKS(10));
+            }
+            if (s_connected) {
+                /* 协议栈没回报断开：强制收尾，避免重启后残留旧链路状态 */
+                s_connected = false;
+                s_conn_hdl = 0;
+                bt_link_down();
+            }
+        }
+        bt_source_stack_stop();
+        if (bt_source_stack_start() == ESP_OK) {
+            s_no_conn_since_us = esp_timer_get_time();
+            if (was_conn) {
+                vTaskDelay(pdMS_TO_TICKS(600));
+                bt_connect_bda(bda);
+            }
+        }
+        break;
+    }
 
     default:
         break;
@@ -1465,6 +1558,47 @@ int bt_service_connected_rssi_delta(void)
 bool bt_service_codec_unsupported(void)
 {
     return s_codec_unsupported;
+}
+
+uint8_t bt_service_get_codec_pref(void)
+{
+    return bt_a2dp_encoder_get_pref();
+}
+
+void bt_service_set_codec_pref(uint8_t pref)
+{
+    if (pref > BT_CODEC_PREF_MAX) {
+        pref = BT_CODEC_PREF_AUTO;
+    }
+    bt_store_set_codec_pref(pref);
+    bt_a2dp_encoder_set_pref(pref);
+    if (s_enabled) {
+        bt_post(CMD_RESTART_BT, -1, NULL, NULL, 0);
+    }
+    ESP_LOGI(TAG, "codec preference -> %u", (unsigned)pref);
+}
+
+uint8_t bt_service_get_ldac_quality(void)
+{
+    return bt_store_get_ldac_quality();
+}
+
+void bt_service_set_ldac_quality(uint8_t quality)
+{
+    if (quality > BT_LDAC_QUALITY_MAX) {
+        quality = BT_LDAC_QUALITY_SQ;
+    }
+    bt_store_set_ldac_quality(quality);
+    bt_a2dp_encoder_set_ldac_quality(quality);
+    if (s_enabled) {
+        bt_post(CMD_RESTART_BT, -1, NULL, NULL, 0);
+    }
+    ESP_LOGI(TAG, "LDAC quality -> %u", (unsigned)quality);
+}
+
+bool bt_service_codec_info(bt_a2dp_codec_info_t *out)
+{
+    return bt_a2dp_encoder_get_info(out);
 }
 
 void bt_service_connect_index(int idx)

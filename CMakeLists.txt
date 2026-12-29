@@ -62,8 +62,15 @@ set(COMPONENTS
     esp-dsp
     tremor                         # OGG Vorbis 定点解码（audio_codec_registry.c），依赖 libogg 自动带入
     libhelix-aac                   # AAC-LC 定点解码（RPSL/RCSL 双许可，非 Apache-2.0；CONFIG_AUDIO_ENABLE_AAC 关闭时组件注册为空）
+    # 2026-12 蓝牙音质升级：
+    #   · fdk-aac：AAC-LC 编码（替代 esp_audio_codec 的 AAC 编码器，支持按 MTU
+    #     限制峰值码率，避免密集段超长帧被丢导致的 23ms 断音）；
+    #   · libldac：Sony LDAC 编码器（A2DP Source 高码率编码，需配合
+    #     cmake/ldac_transport.cmake 的项目内 Bluedroid 源码 overlay）。
+    fdk-aac
+    libldac
     # A2DP external codec 的编解码器（2026-11，托管组件 espressif/esp_audio_codec）：
-    #   · Source（交互域推歌给耳机）用 esp_sbc_enc_* / esp_aac_enc_* 自己编码
+    #   · Source（交互域推歌给耳机）用 esp_sbc_enc_* 自己编码（SBC）
     # ⚠ 托管组件解包在 managed_components/（gitignore），但必须列进白名单，
     #   否则 main 里 #include "esp_audio_dec.h" / "esp_sbc_enc.h" 找不到头文件。
     esp_audio_codec
@@ -123,9 +130,24 @@ add_compile_options("-Wno-format")
 # 应用版本（写入 esp_app_desc_t，启动日志 / idf.py size / OTA 会读取）。
 # 不设置时 ESP-IDF 用 `git describe --tags`，会得到 "0.9.0.0_alpha_5-25-gb8c87c4-dirty"
 # 这类字符串，与设置页「关于」显示的 CONFIG_FIRMWARE_VERSION_STRING 不一致。
-set(PROJECT_VER "Harmonia Player v3.1.5")
+set(PROJECT_VER "Harmonia Player v3.1.6")
 
 project(Harmonia_Player)
+
+# ============================================================================
+# LDAC A2DP Source 传输层（2026-12）
+# ----------------------------------------------------------------------------
+# IDF 6.1 的 Bluedroid 只为 SBC/AAC/部分厂商码做内置处理，A2DP Source 要发
+# LDAC 必须让 btc_av / bta_av_co / bta_av_aact / btc_a2dp_source_ext_codec /
+# l2c_link / avdt_msg 认识 NON_A2DP 的 LDAC CIE（0x2d 0x01 00 00 00 aa ...）。
+# 与 sendspin-bt-bridge-esp32 相同：**不改共享的 ESP-IDF 源文件**——脚本在
+# 构建目录生成 6 份打过补丁的私有副本，CMake 只替换 bt 组件目标自己的源
+# 列表并加 -DAVDT_CODEC_SIZE=11 / 补丁头文件。
+# ⚠ 必须放在 project() 之后（此时 bt 组件目标才存在）。
+# ============================================================================
+if(CONFIG_BT_ENABLED AND CONFIG_BT_A2DP_ENABLE)
+    include(cmake/ldac_transport.cmake)
+endif()
 
 # ============================================================================
 # bt 组件的编译选项（2026-11，经典蓝牙音频接入）

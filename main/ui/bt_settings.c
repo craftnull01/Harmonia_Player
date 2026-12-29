@@ -85,6 +85,7 @@ static lv_timer_t *s_timer = NULL;
 
 /* ---- 主视图 ---- */
 static lv_obj_t *s_main_switch_status = NULL;  /* 蓝牙开关行的右侧状态 */
+static lv_obj_t *s_main_codec_pref     = NULL;  /* 蓝牙编码偏好：自动 / LDAC / AAC / SBC */
 static lv_obj_t *s_main_count         = NULL;  /* "已保存设备  x / 5" 的 label */
 static lv_obj_t *s_main_dev_row[BT_STORE_MAX_DEVICES];     /* 5 个设备行（空槽隐藏） */
 static lv_obj_t *s_main_dev_name[BT_STORE_MAX_DEVICES];    /* 设备名 label */
@@ -96,6 +97,8 @@ static lv_obj_t *s_main_codec = NULL;          /* 耳机不支持 SBC/AAC 的警
 static lv_obj_t *s_dev_name           = NULL;  /* 顶部：设备名 */
 static lv_obj_t *s_dev_connect_status = NULL;  /* 顶部行右侧：连接 / 断开（点整行切换） */
 static lv_obj_t *s_dev_status         = NULL;  /* 状态：未连接 / 已连接 / 播放中 */
+static lv_obj_t *s_dev_codec          = NULL;  /* 当前编码：LDAC/AAC/SBC + 码率 */
+static lv_obj_t *s_dev_ldac_q         = NULL;  /* LDAC 音质：音质优先/标准/连接优先 */
 static lv_obj_t *s_dev_quiet          = NULL;  /* 睡眠免打扰 开/关 */
 static lv_obj_t *s_dev_delete_title   = NULL;  /* 行标题：删除设备 / 再次点击确认删除 */
 static lv_obj_t *s_dev_delete_status  = NULL;  /* 行右侧：删除 */
@@ -144,6 +147,35 @@ static const char *main_status_text(void)
         return power_text();
     }
     return "开";
+}
+
+static const char *codec_pref_text(uint8_t pref)
+{
+    switch (pref) {
+    case BT_CODEC_PREF_LDAC: return "LDAC";
+    case BT_CODEC_PREF_AAC:  return "AAC";
+    case BT_CODEC_PREF_SBC:  return "SBC";
+    default:                 return "自动";
+    }
+}
+
+static const char *ldac_quality_text(uint8_t q)
+{
+    switch (q) {
+    case BT_LDAC_QUALITY_HQ: return "音质优先 990k";
+    case BT_LDAC_QUALITY_MQ: return "连接优先 330k";
+    default:                 return "标准 660k";
+    }
+}
+
+static const char *codec_name_text(uint8_t type)
+{
+    switch (type) {
+    case BT_A2DP_CODEC_LDAC: return "LDAC";
+    case BT_A2DP_CODEC_AAC:  return "AAC";
+    case BT_A2DP_CODEC_SBC:  return "SBC";
+    default:                 return "";
+    }
 }
 
 /* 信号强度档位：bt_service 返回的是标准 HCI Read RSSI 的 delta（相对
@@ -348,6 +380,39 @@ static void cb_switch(lv_event_t *e)
     update_main();   /* 开关意图立即生效（电源状态异步跟上，由定时器刷新） */
 }
 
+static void cb_codec_pref(lv_event_t *e)
+{
+    (void)e;
+    uint8_t cur = bt_service_get_codec_pref();
+    uint8_t next = (cur >= BT_CODEC_PREF_SBC) ? BT_CODEC_PREF_AUTO
+                                               : (uint8_t)(cur + 1);
+    bt_service_set_codec_pref(next);
+    char msg[64];
+    snprintf(msg, sizeof(msg), "蓝牙编码：%s%s", codec_pref_text(next),
+             bt_service_is_enabled() ? "（正在重连）" : "");
+    ui_toast_show(msg);
+    update_main();
+}
+
+static void cb_ldac_quality(lv_event_t *e)
+{
+    (void)e;
+    uint8_t pref = bt_service_get_codec_pref();
+    if (pref != BT_CODEC_PREF_AUTO && pref != BT_CODEC_PREF_LDAC) {
+        ui_toast_show("当前编码偏好未启用 LDAC");
+        return;
+    }
+    uint8_t cur = bt_service_get_ldac_quality();
+    uint8_t next = (cur >= BT_LDAC_QUALITY_MQ) ? BT_LDAC_QUALITY_HQ
+                                                : (uint8_t)(cur + 1);
+    bt_service_set_ldac_quality(next);
+    char msg[64];
+    snprintf(msg, sizeof(msg), "LDAC 音质：%s%s", ldac_quality_text(next),
+             bt_service_is_enabled() ? "（正在重连）" : "");
+    ui_toast_show(msg);
+    update_device();
+}
+
 /* 完整设置页里点击设备行 = 进入该设备的详情页（不在这里切连接状态；
    连接/断开放在详情页，避免误触） */
 static void cb_device_row(lv_event_t *e)
@@ -472,6 +537,16 @@ static void main_page_create(void)
                                NULL, &s_main_switch_status);
     lv_obj_add_event_cb(row, cb_switch, LV_EVENT_CLICKED, NULL);
 
+    /* 蓝牙编码偏好（点击循环：自动 → LDAC → AAC → SBC） */
+    row = row_create(s_page_main, LV_SYMBOL_AUDIO, "蓝牙编码",
+                     NULL, &s_main_codec_pref);
+    lv_obj_add_event_cb(row, cb_codec_pref, LV_EVENT_CLICKED, NULL);
+
+    note_row(s_page_main,
+             "编码自动：优先 LDAC，其次 SBC，只支持 AAC 的耳机回退 AAC（需耳机支持）。"
+             "切换编码或 LDAC 音质时蓝牙会短暂重连。",
+             NULL);
+
     /* 已保存设备计数（文字在 update_main 里刷新） */
     note_row(s_page_main, "", &s_main_count);
 
@@ -518,6 +593,13 @@ static void device_page_create(void)
 
     /* 状态：未连接 / 已连接 / 播放中 */
     row_create(s_page_dev, NULL, "状态", NULL, &s_dev_status);
+
+    /* 当前编码（LDAC/AAC/SBC + 码率；未连接显示 —） */
+    row_create(s_page_dev, NULL, "当前编码", NULL, &s_dev_codec);
+
+    /* LDAC 音质档位（点击循环：音质优先 → 标准 → 连接优先） */
+    row = row_create(s_page_dev, NULL, "LDAC 音质", NULL, &s_dev_ldac_q);
+    lv_obj_add_event_cb(row, cb_ldac_quality, LV_EVENT_CLICKED, NULL);
 
     /* 睡眠免打扰（UI 名；代码里仍叫 quiet_mode） */
     row = row_create(s_page_dev, NULL, "睡眠免打扰", NULL, &s_dev_quiet);
@@ -583,6 +665,12 @@ static void update_main(void)
     set_label_color(s_main_switch_status,
                     bt_service_is_connected() ? TEXT_HL_COLOR : TEXT_DIM_COLOR);
 
+    /* 编码偏好 */
+    uint8_t pref = bt_service_get_codec_pref();
+    set_label_text(s_main_codec_pref, codec_pref_text(pref));
+    set_label_color(s_main_codec_pref,
+                    pref == BT_CODEC_PREF_AUTO ? TEXT_DIM_COLOR : TEXT_HL_COLOR);
+
     /* 设备计数 */
     char buf[48];
     snprintf(buf, sizeof(buf), "已保存设备  %d / %d", bt_store_count(),
@@ -646,6 +734,35 @@ static void update_device(void)
     }
     set_label_text(s_dev_status, st);
     set_label_color(s_dev_status, connected ? TEXT_HL_COLOR : TEXT_DIM_COLOR);
+
+    /* 当前编码 + 码率（协商后即可显示，不一定已起流） */
+    bt_a2dp_codec_info_t ci;
+    memset(&ci, 0, sizeof(ci));
+    if (connected && bt_service_codec_info(&ci) && ci.type != BT_A2DP_CODEC_NONE) {
+        char cbuf[40];
+        if (ci.bitrate >= 1000) {
+            snprintf(cbuf, sizeof(cbuf), "%s %u kbps",
+                     codec_name_text(ci.type),
+                     (unsigned)((ci.bitrate + 500u) / 1000u));
+        } else {
+            snprintf(cbuf, sizeof(cbuf), "%s", codec_name_text(ci.type));
+        }
+        set_label_text(s_dev_codec, cbuf);
+        set_label_color(s_dev_codec, TEXT_HL_COLOR);
+    } else {
+        set_label_text(s_dev_codec, "—");
+        set_label_color(s_dev_codec, TEXT_DIM_COLOR);
+    }
+
+    /* LDAC 音质档位（编码偏好限定为 AAC/SBC 时显示“未启用”） */
+    uint8_t pref = bt_service_get_codec_pref();
+    if (pref == BT_CODEC_PREF_AUTO || pref == BT_CODEC_PREF_LDAC) {
+        set_label_text(s_dev_ldac_q, ldac_quality_text(bt_service_get_ldac_quality()));
+        set_label_color(s_dev_ldac_q, TEXT_HL_COLOR);
+    } else {
+        set_label_text(s_dev_ldac_q, "未启用");
+        set_label_color(s_dev_ldac_q, TEXT_DIM_COLOR);
+    }
 
     set_label_text(s_dev_quiet, d.quiet_mode ? "开" : "关");
     set_label_color(s_dev_quiet, d.quiet_mode ? TEXT_HL_COLOR : TEXT_DIM_COLOR);

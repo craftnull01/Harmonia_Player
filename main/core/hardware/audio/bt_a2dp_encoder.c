@@ -6,6 +6,8 @@
 #include <string.h>
 
 #include "core/hardware/audio/bt_audio.h"
+#include "core/hardware/audio/bt_ldac_cie.h"
+#include "core/storage/bt_store.h"
 #include "core/utils/task_psram.h"
 
 #include "esp_a2dp_api.h"
@@ -19,12 +21,15 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-#if defined(CONFIG_BT_A2DP_CODEC_AAC_ENABLED) && CONFIG_AUDIO_ENCODER_AAC_SUPPORT
-#include "esp_aac_enc.h"
+#include "aacenc_lib.h"
+#include "ldacBT.h"
+
+#if defined(CONFIG_BT_A2DP_CODEC_AAC_ENABLED) && CONFIG_BT_A2DP_CODEC_AAC_ENABLED
 #define BT_A2DP_AAC_SUPPORTED 1
 #else
 #define BT_A2DP_AAC_SUPPORTED 0
 #endif
+#define BT_A2DP_LDAC_SUPPORTED 1
 
 static const char *TAG = "bt_a2dp_enc";
 
@@ -60,15 +65,26 @@ extern void bta_av_ci_src_data_ready(uint8_t chnl);
 
 /* 没拿到 MTU 时的保守值（A2DP 最常见的 672 减去开销） */
 #define ENC_DEFAULT_MTU         652
-/* 单包预留：SBC 帧计数头 1 字节 + RTP/余量；AAC 需要 LATM 头 20 字节 */
-#define ENC_MTU_RESERVE         20
+/* 单包预留：SBC 沿用保守的 20 字节（LATM 同款余量）；AAC 需要 LATM 头
+   20 字节 + FDK 峰值误差 2 字节；LDAC 媒体包头 1 字节（协议栈补）。 */
+#define ENC_SBC_MTU_RESERVE     20
+#define ENC_AAC_LATM_RESERVE    20
+#define ENC_AAC_PEAK_MARGIN     2
+#define ENC_LDAC_MTU_RESERVE    1
 
 /* A2DP 包内帧计数字段只有 4bit，最多 15 帧 */
 #define ENC_MAX_FRAMES_PER_PKT  15
 
-/* AAC-LC 默认码率：192kbps 立体声在 44.1k/48k 下每帧约 557/512 字节，
-   加上 LATM 头仍在常见 652 字节 MTU 内；256k 会超过多数耳机的 MTU。 */
-#define ENC_AAC_DEFAULT_BITRATE 192000u
+/* AAC-LC 目标码率：FDK 支持按 MTU 再压峰值码率，256k 比原先 192k 更高
+   且仍能装进常见 652 字节媒体包（超出部分由 AACENC_PEAK_BITRATE 限制）。 */
+#define ENC_AAC_DEFAULT_BITRATE 256000u
+#define ENC_AAC_FRAME_SAMPLES   1024u
+
+/* LDAC：Sony 推荐传输预算 679 字节（预留 18 字节内部开销，最大 660 字节
+   编码数据）。媒体 MTU 至少 661 才能装下一个完整 LDAC 包。 */
+#define ENC_LDAC_TRANSPORT_BUDGET  679
+#define ENC_LDAC_MIN_MTU           661
+#define ENC_LDAC_FRAME_SAMPLES     LDACBT_ENC_LSU   /* 128 */
 
 /* 统计日志周期 */
 #define ENC_LOG_US              (2 * 1000 * 1000)
@@ -81,6 +97,7 @@ typedef enum {
     CODEC_NONE = 0,
     CODEC_SBC,
     CODEC_AAC,
+    CODEC_LDAC,
 } codec_type_t;
 
 typedef struct {
@@ -98,8 +115,12 @@ typedef struct {
 } codec_cfg_t;
 
 typedef struct {
-    esp_audio_enc_handle_t enc;
     codec_type_t    type;
+    union {
+        esp_audio_enc_handle_t sbc;
+        HANDLE_AACENCODER      aac;
+        HANDLE_LDAC_BT         ldac;
+    } h;
     uint32_t        gen;
     uint32_t        fs;
     uint8_t         channels;
@@ -108,6 +129,8 @@ typedef struct {
     uint32_t        frame_samples;
     uint32_t        max_payload;
     uint8_t         frames_cap;
+    uint8_t         ldac_eqmid;
+    uint32_t        bitrate;
     uint16_t        conn_hdl;
     uint16_t        mtu;
     uint32_t        acc_len;
@@ -122,6 +145,10 @@ typedef struct {
     uint32_t        drop_pkts;
     uint32_t        enc_errs;
     uint32_t        under_chunks;
+    /* 编码耗时统计（us） */
+    uint32_t        enc_us_sum;
+    uint32_t        enc_us_max;
+    uint32_t        enc_batches;
 } enc_ctx_t;
 
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -134,6 +161,10 @@ static TaskHandle_t s_task;
 static bool         s_inited;
 static bool         s_sbc_ok;
 static bool         s_aac_ok;
+static bool         s_ldac_ok;
+static uint8_t      s_pref = BT_CODEC_PREF_AUTO;
+static uint8_t      s_ldac_quality = BT_LDAC_QUALITY_SQ;
+static bt_a2dp_codec_info_t s_info;   /* UI 轮询快照（s_mux 保护） */
 static volatile uint16_t s_sink_delay;
 
 /* ------------------------------------------------------------------ */
@@ -161,6 +192,89 @@ static void enc_wake(void)
     TaskHandle_t t = s_task;
     if (t != NULL) {
         xTaskNotifyGive(t);
+    }
+}
+
+static void enc_info_clear(void)
+{
+    taskENTER_CRITICAL(&s_mux);
+    memset(&s_info, 0, sizeof(s_info));
+    taskEXIT_CRITICAL(&s_mux);
+}
+
+static void enc_info_publish(const enc_ctx_t *c)
+{
+    taskENTER_CRITICAL(&s_mux);
+    memset(&s_info, 0, sizeof(s_info));
+    switch (c->type) {
+    case CODEC_SBC:  s_info.type = BT_A2DP_CODEC_SBC;  break;
+    case CODEC_AAC:  s_info.type = BT_A2DP_CODEC_AAC;  break;
+    case CODEC_LDAC: s_info.type = BT_A2DP_CODEC_LDAC; break;
+    default:         s_info.type = BT_A2DP_CODEC_NONE; break;
+    }
+    s_info.channels = c->channels;
+    s_info.ldac_eqmid = (uint8_t)c->ldac_eqmid;
+    s_info.mtu = c->mtu;
+    s_info.fs = c->fs;
+    s_info.bitrate = c->bitrate;
+    taskEXIT_CRITICAL(&s_mux);
+}
+
+static int enc_ldac_eqmid_for(uint8_t quality);
+
+static uint32_t enc_sbc_estimate_bitrate(const codec_cfg_t *cfg)
+{
+    uint32_t ch = (uint32_t)cfg->channels;
+    uint32_t joint = (cfg->sbc_ch_mode == ESP_SBC_CH_MODE_JOINT_STEREO)
+                         ? cfg->sbc_subbands : 0u;
+    uint32_t fsamp = (uint32_t)cfg->sbc_block_len * cfg->sbc_subbands;
+    if (fsamp == 0) {
+        return 0;
+    }
+    uint32_t bytes = 4u + (4u * cfg->sbc_subbands * ch) / 8u +
+                     (joint + (uint32_t)cfg->sbc_block_len * cfg->sbc_bitpool) / 8u;
+    return (uint32_t)((uint64_t)bytes * 8u * cfg->fs / fsamp);
+}
+
+/* 协商完成但还没开始编码时先发布一份参数预览，UI 的“当前编码”不用等起流 */
+static void enc_info_publish_cfg(const codec_cfg_t *cfg)
+{
+    uint8_t q = s_ldac_quality;
+    taskENTER_CRITICAL(&s_mux);
+    memset(&s_info, 0, sizeof(s_info));
+    switch (cfg->type) {
+    case CODEC_SBC:
+        s_info.type = BT_A2DP_CODEC_SBC;
+        s_info.bitrate = enc_sbc_estimate_bitrate(cfg);
+        break;
+    case CODEC_AAC:
+        s_info.type = BT_A2DP_CODEC_AAC;
+        s_info.bitrate = cfg->aac_bitrate;
+        break;
+    case CODEC_LDAC: {
+        s_info.type = BT_A2DP_CODEC_LDAC;
+        uint8_t eqmid = (uint8_t)enc_ldac_eqmid_for(q);
+        s_info.ldac_eqmid = eqmid;
+        s_info.bitrate = (q == BT_LDAC_QUALITY_HQ) ? 990000u :
+                         (q == BT_LDAC_QUALITY_MQ) ? 330000u : 660000u;
+        break;
+    }
+    default:
+        s_info.type = BT_A2DP_CODEC_NONE;
+        break;
+    }
+    s_info.channels = cfg->channels;
+    s_info.mtu = s_mtu;
+    s_info.fs = cfg->fs;
+    taskEXIT_CRITICAL(&s_mux);
+}
+
+static int enc_ldac_eqmid_for(uint8_t quality)
+{
+    switch (quality) {
+    case BT_LDAC_QUALITY_HQ: return LDACBT_EQMID_HQ;
+    case BT_LDAC_QUALITY_MQ: return LDACBT_EQMID_MQ;
+    default:                 return LDACBT_EQMID_SQ;
     }
 }
 
@@ -201,7 +315,7 @@ static uint32_t enc_aac_pick_fs(const esp_a2d_cie_m24_t *a)
     return 0;
 }
 
-/* AAC-LC 码率允许范围（与 esp_aac_enc.h 的注释一致）；返回夹取后的值 */
+/* AAC-LC 码率允许范围（沿用原先 esp_aac_enc 的夹取表）；返回夹取后的值 */
 static uint32_t enc_aac_clamp_bitrate(uint32_t fs, uint8_t channels, uint32_t br)
 {
     uint32_t min_br = 64000;
@@ -297,6 +411,16 @@ static bool enc_parse_mcc(const esp_a2d_mcc_t *m, codec_cfg_t *cfg)
         return true;
     }
 #endif
+    if (m->type == ESP_A2D_MCT_NON_A2DP && s_ldac_ok) {
+        const uint8_t *cie = m->cie.vendor_info;
+        if (!bt_ldac_cie_valid(cie, true)) {
+            return false;
+        }
+        cfg->type = CODEC_LDAC;
+        cfg->fs = (cie[6] == BT_LDAC_RATE_48000) ? 48000 : 44100;
+        cfg->channels = 2;
+        return true;
+    }
     return false;
 }
 
@@ -310,14 +434,155 @@ static void enc_ctx_close(enc_ctx_t *c)
         esp_a2d_audio_buff_free(c->pending);
         c->pending = NULL;
     }
-    if (c->enc != NULL) {
-        esp_audio_enc_close(c->enc);
-        c->enc = NULL;
+    switch (c->type) {
+    case CODEC_SBC:
+        if (c->h.sbc != NULL) {
+            esp_audio_enc_close(c->h.sbc);
+        }
+        break;
+    case CODEC_AAC:
+#if BT_A2DP_AAC_SUPPORTED
+        if (c->h.aac != NULL) {
+            HANDLE_AACENCODER h = c->h.aac;
+            aacEncClose(&h);
+        }
+#endif
+        break;
+    case CODEC_LDAC:
+        if (c->h.ldac != NULL) {
+            ldacBT_free_handle(c->h.ldac);
+        }
+        break;
+    default:
+        break;
     }
     enc_free(c->pcm_acc);
     enc_free(c->out_buf);
+    bool had_ctx = (c->type != CODEC_NONE);
     memset(c, 0, sizeof(*c));
+    if (had_ctx) {
+        enc_info_clear();
+    }
 }
+
+#if BT_A2DP_AAC_SUPPORTED
+/* 打开 FDK AAC-LC 编码器。峰值码率由 MTU 反推（每帧 1024 样本），
+   保证 CBR 帧不会超过 (MTU - LATM 头 - 误差余量) → 不会再触发丢帧。 */
+static bool enc_aac_open(enc_ctx_t *c, uint32_t fs, uint8_t channels,
+                         uint32_t target_br)
+{
+    HANDLE_AACENCODER h = NULL;
+    if (aacEncOpen(&h, 0x01 /* AAC core only：不带 SBR / MPS */,
+                   (UINT)channels) != AACENC_OK) {
+        ESP_LOGE(TAG, "AAC: aacEncOpen failed");
+        return false;
+    }
+    c->h.aac = h;
+
+    uint32_t peak = 0;
+    if (c->mtu > ENC_AAC_LATM_RESERVE + ENC_AAC_PEAK_MARGIN) {
+        peak = (uint32_t)((uint64_t)(c->mtu - ENC_AAC_LATM_RESERVE - ENC_AAC_PEAK_MARGIN) *
+                          8u * fs / ENC_AAC_FRAME_SAMPLES);
+    }
+    uint32_t min_br = enc_aac_clamp_bitrate(fs, channels, 0);
+    uint32_t br = enc_aac_clamp_bitrate(fs, channels, target_br);
+    if (peak != 0) {
+        if (peak < min_br) {
+            ESP_LOGE(TAG, "AAC: MTU %u too small for %u Hz (peak %u < min %u)",
+                     (unsigned)c->mtu, (unsigned)fs, (unsigned)peak, (unsigned)min_br);
+            return false;
+        }
+        if (br > peak) {
+            br = enc_aac_clamp_bitrate(fs, channels, peak);
+        }
+    }
+
+    const struct { AACENC_PARAM param; UINT value; } params[] = {
+        { AACENC_AOT, AOT_AAC_LC },
+        { AACENC_SAMPLERATE, (UINT)fs },
+        { AACENC_CHANNELMODE, (UINT)(channels == 1 ? MODE_1 : MODE_2) },
+        { AACENC_CHANNELORDER, 1 },          /* WAV order: left, right */
+        { AACENC_GRANULE_LENGTH, ENC_AAC_FRAME_SAMPLES },
+        { AACENC_BITRATEMODE, 0 },           /* CBR，与 SEP 声明一致 */
+        { AACENC_BITRATE, (UINT)br },
+        { AACENC_TRANSMUX, TT_MP4_RAW },     /* 裸 AAC 帧，协议栈加 LATM */
+        { AACENC_AFTERBURNER, 0 },
+    };
+    for (size_t i = 0; i < sizeof(params) / sizeof(params[0]); i++) {
+        if (aacEncoder_SetParam(h, params[i].param, params[i].value) != AACENC_OK) {
+            ESP_LOGE(TAG, "AAC: set param %d = %u failed", (int)params[i].param,
+                     (unsigned)params[i].value);
+            return false;
+        }
+    }
+    if (peak != 0 &&
+        aacEncoder_SetParam(h, AACENC_PEAK_BITRATE, (UINT)peak) != AACENC_OK) {
+        ESP_LOGE(TAG, "AAC: set peak bitrate %u failed", (unsigned)peak);
+        return false;
+    }
+    AACENC_InfoStruct info;
+    memset(&info, 0, sizeof(info));
+    if (aacEncEncode(h, NULL, NULL, NULL, NULL) != AACENC_OK ||
+        aacEncInfo(h, &info) != AACENC_OK ||
+        info.frameLength != ENC_AAC_FRAME_SAMPLES) {
+        ESP_LOGE(TAG, "AAC: encoder init failed (frameLength=%u)",
+                 (unsigned)info.frameLength);
+        return false;
+    }
+    c->in_sz = ENC_AAC_FRAME_SAMPLES * channels * 2u;
+    c->out_sz = info.maxOutBufBytes;
+    if (c->out_sz == 0) {
+        c->out_sz = 2048;
+    }
+    c->frame_samples = ENC_AAC_FRAME_SAMPLES;
+    c->frames_cap = 1;
+    c->bitrate = (uint32_t)aacEncoder_GetParam(h, AACENC_BITRATE);
+    ESP_LOGI(TAG, "AAC(FDK): %u Hz %u ch, %u bit/s (target %u, peak %u, %u B max), "
+                  "delay %u smp",
+             (unsigned)fs, (unsigned)channels, (unsigned)c->bitrate,
+             (unsigned)target_br, (unsigned)peak, (unsigned)c->out_sz,
+             (unsigned)info.nDelay);
+    return true;
+}
+#endif
+
+#if BT_A2DP_LDAC_SUPPORTED
+static bool enc_ldac_open(enc_ctx_t *c, uint32_t fs, uint8_t quality)
+{
+    if (c->mtu < ENC_LDAC_MIN_MTU) {
+        ESP_LOGE(TAG, "LDAC: MTU %u < %u (transport budget %u)",
+                 (unsigned)c->mtu, (unsigned)ENC_LDAC_MIN_MTU,
+                 (unsigned)ENC_LDAC_TRANSPORT_BUDGET);
+        return false;
+    }
+    HANDLE_LDAC_BT h = ldacBT_get_handle();
+    if (h == NULL) {
+        ESP_LOGE(TAG, "LDAC: ldacBT_get_handle failed");
+        return false;
+    }
+    c->h.ldac = h;
+    int eqmid = enc_ldac_eqmid_for(quality);
+    if (ldacBT_init_handle_encode(h, ENC_LDAC_TRANSPORT_BUDGET, eqmid,
+                                  LDACBT_CHANNEL_MODE_STEREO,
+                                  LDACBT_SMPL_FMT_S16, (int)fs) != 0) {
+        ESP_LOGE(TAG, "LDAC: init failed (err 0x%x)", (unsigned)ldacBT_get_error_code(h));
+        return false;
+    }
+    int br = ldacBT_get_bitrate(h);
+    c->in_sz = LDACBT_ENC_LSU * 2u * 2u;   /* 128 帧 × 2ch × 16bit = 512B */
+    c->out_sz = LDACBT_MAX_NBYTES;
+    c->frame_samples = ENC_LDAC_FRAME_SAMPLES;
+    c->ldac_eqmid = (uint8_t)eqmid;
+    /* 每包帧数：HQ=2（5.8ms）、SQ=3（8.7ms）、MQ=6（17.4ms） */
+    c->frames_cap = (eqmid == LDACBT_EQMID_HQ) ? 2 :
+                    (eqmid == LDACBT_EQMID_SQ) ? 3 : 6;
+    c->bitrate = (br > 0) ? (uint32_t)br * 1000u : 0;
+    ESP_LOGI(TAG, "LDAC: %u Hz 2ch 16bit, eqmid=%d, %d kbit/s, %u frames/pkt (mtu %u)",
+             (unsigned)fs, (int)eqmid, br, (unsigned)c->frames_cap,
+             (unsigned)c->mtu);
+    return true;
+}
+#endif
 
 static bool enc_ctx_open(enc_ctx_t *c, const codec_cfg_t *cfg,
                          uint32_t gen, uint16_t conn_hdl, uint16_t mtu)
@@ -330,20 +595,12 @@ static bool enc_ctx_open(enc_ctx_t *c, const codec_cfg_t *cfg,
     c->conn_hdl = conn_hdl;
     c->mtu = (mtu != 0) ? mtu : ENC_DEFAULT_MTU;
 
-    esp_audio_enc_config_t enc_cfg;
-    memset(&enc_cfg, 0, sizeof(enc_cfg));
-
-    esp_sbc_enc_config_t sbc;
-    memset(&sbc, 0, sizeof(sbc));
-#if BT_A2DP_AAC_SUPPORTED
-    esp_aac_enc_config_t aac;
-    memset(&aac, 0, sizeof(aac));
-#endif
-
-    uint32_t frame_samples = 0;
-    uint32_t reserve = ENC_MTU_RESERVE;
+    uint32_t reserve = ENC_SBC_MTU_RESERVE;
+    bool opened = false;
 
     if (cfg->type == CODEC_SBC) {
+        esp_sbc_enc_config_t sbc;
+        memset(&sbc, 0, sizeof(sbc));
         sbc.sbc_mode = ESP_SBC_MODE_STD;
         sbc.allocation_method = cfg->sbc_alloc;
         sbc.ch_mode = cfg->sbc_ch_mode;
@@ -352,70 +609,69 @@ static bool enc_ctx_open(enc_ctx_t *c, const codec_cfg_t *cfg,
         sbc.bitpool = cfg->sbc_bitpool;
         sbc.block_length = cfg->sbc_block_len;
         sbc.sub_bands_num = cfg->sbc_subbands;
+
+        esp_audio_enc_config_t enc_cfg;
+        memset(&enc_cfg, 0, sizeof(enc_cfg));
         enc_cfg.type = ESP_AUDIO_TYPE_SBC;
         enc_cfg.cfg = &sbc;
         enc_cfg.cfg_sz = sizeof(sbc);
-        frame_samples = (uint32_t)cfg->sbc_block_len * cfg->sbc_subbands;
+
+        esp_audio_err_t err = esp_audio_enc_open(&enc_cfg, &c->h.sbc);
+        if (err != ESP_AUDIO_ERR_OK || c->h.sbc == NULL) {
+            ESP_LOGE(TAG, "SBC encoder open failed: %d", (int)err);
+            enc_ctx_close(c);
+            return false;
+        }
+        int in_sz = 0;
+        int out_sz = 0;
+        /* ⚠ 必须用通用的 esp_audio_enc_get_frame_size()：专用 API 与通用句柄
+           不配对，2.6.2 上曾返回 0/垃圾值（历史 bt_sbc_encoder.c 的教训）。 */
+        if (esp_audio_enc_get_frame_size(c->h.sbc, &in_sz, &out_sz) != ESP_AUDIO_ERR_OK ||
+            in_sz <= 0 || out_sz <= 0) {
+            uint32_t ch = (uint32_t)cfg->channels;
+            uint32_t joint = (cfg->sbc_ch_mode == ESP_SBC_CH_MODE_JOINT_STEREO)
+                                 ? cfg->sbc_subbands : 0u;
+            uint32_t fsamp = (uint32_t)cfg->sbc_block_len * cfg->sbc_subbands;
+            in_sz = (int)(fsamp * ch * 2u);
+            out_sz = (int)(4u + (4u * cfg->sbc_subbands * ch) / 8u +
+                           (joint + (uint32_t)cfg->sbc_block_len * cfg->sbc_bitpool) / 8u + 4u);
+            ESP_LOGW(TAG, "SBC frame size API invalid, use computed %d/%d", in_sz, out_sz);
+        }
+        c->in_sz = (uint32_t)in_sz;
+        c->out_sz = (uint32_t)out_sz;
+        c->frame_samples = (uint32_t)in_sz / ((uint32_t)cfg->channels * 2u);
+        c->frames_cap = 1;   /* 下面按 payload 重新算 */
+        esp_audio_enc_info_t info;
+        if (esp_sbc_enc_get_info(c->h.sbc, &info) == ESP_AUDIO_ERR_OK &&
+            info.bitrate > 0) {
+            c->bitrate = info.bitrate;
+        } else {
+            c->bitrate = enc_sbc_estimate_bitrate(cfg);
+        }
+        opened = (c->in_sz > 0 && c->out_sz > 0);
     } else if (cfg->type == CODEC_AAC) {
 #if BT_A2DP_AAC_SUPPORTED
-        uint32_t br = enc_aac_clamp_bitrate(cfg->fs, cfg->channels, cfg->aac_bitrate);
-        /* 如果 MTU 较小，按"单帧 + 10% 余量"再压低码率 */
-        uint32_t cch = (cfg->channels == 2) ? 2u : 1u;
-        if (c->mtu > reserve) {
-            uint32_t payload = (uint32_t)c->mtu - reserve;
-            uint32_t max_br = payload * 8u * cfg->fs / 1024u;
-            max_br = max_br * 9u / 10u;
-            if (max_br < br) {
-                br = enc_aac_clamp_bitrate(cfg->fs, cfg->channels, max_br);
-            }
-        }
-        aac.sample_rate = cfg->fs;
-        aac.channel = cch;
-        aac.bits_per_sample = 16;
-        aac.bitrate = (int)br;
-        aac.adts_used = false;      /* 输出裸 AAC 帧，由协议栈加 LATM 头 */
-        enc_cfg.type = ESP_AUDIO_TYPE_AAC;
-        enc_cfg.cfg = &aac;
-        enc_cfg.cfg_sz = sizeof(aac);
-        frame_samples = 1024;
+        reserve = ENC_AAC_LATM_RESERVE;
+        opened = enc_aac_open(c, cfg->fs, cfg->channels, cfg->aac_bitrate);
 #else
         ESP_LOGE(TAG, "AAC codec requested but encoder support is disabled");
+        return false;
+#endif
+    } else if (cfg->type == CODEC_LDAC) {
+#if BT_A2DP_LDAC_SUPPORTED
+        reserve = ENC_LDAC_MTU_RESERVE;
+        opened = enc_ldac_open(c, cfg->fs, s_ldac_quality);
+#else
+        ESP_LOGE(TAG, "LDAC codec requested but encoder support is disabled");
         return false;
 #endif
     } else {
         return false;
     }
 
-    esp_audio_err_t err = esp_audio_enc_open(&enc_cfg, &c->enc);
-    if (err != ESP_AUDIO_ERR_OK || c->enc == NULL) {
-        ESP_LOGE(TAG, "encoder open failed: %d (type=%d, %u Hz, ch=%u)",
-                 (int)err, (int)cfg->type, (unsigned)cfg->fs,
-                 (unsigned)cfg->channels);
-        enc_ctx_close(c);
-        return false;
-    }
-
-    int in_sz = 0;
-    int out_sz = 0;
-    /* ⚠ 必须用通用的 esp_audio_enc_get_frame_size()：专用 API 与通用句柄
-       不配对，2.6.2 上曾返回 0/垃圾值（历史 bt_sbc_encoder.c 的教训）。 */
-    if (esp_audio_enc_get_frame_size(c->enc, &in_sz, &out_sz) != ESP_AUDIO_ERR_OK ||
-        in_sz <= 0 || out_sz <= 0) {
-        if (cfg->type == CODEC_SBC) {
-            uint32_t ch = (uint32_t)cfg->channels;
-            uint32_t joint = (cfg->sbc_ch_mode == ESP_SBC_CH_MODE_JOINT_STEREO)
-                                 ? cfg->sbc_subbands : 0u;
-            in_sz = (int)(frame_samples * ch * 2u);
-            out_sz = (int)(4u + (4u * cfg->sbc_subbands * ch) / 8u +
-                           (joint + (uint32_t)cfg->sbc_block_len * cfg->sbc_bitpool) / 8u + 4u);
-        } else {
-            in_sz = (int)(1024u * cfg->channels * 2u);
-            out_sz = in_sz * 2;
-        }
-        ESP_LOGW(TAG, "frame size API invalid, use computed %d/%d", in_sz, out_sz);
-    }
-    if (in_sz <= 0 || out_sz <= 0) {
-        ESP_LOGE(TAG, "encoder frame size invalid (%d/%d)", in_sz, out_sz);
+    if (!opened || c->in_sz <= 0 || c->out_sz <= 0) {
+        ESP_LOGE(TAG, "encoder open failed (type=%d, %u Hz, ch=%u)",
+                 (int)cfg->type, (unsigned)cfg->fs, (unsigned)cfg->channels);
         enc_ctx_close(c);
         return false;
     }
@@ -424,24 +680,17 @@ static bool enc_ctx_open(enc_ctx_t *c, const codec_cfg_t *cfg,
         c->mtu = ENC_DEFAULT_MTU;
     }
     c->max_payload = (uint32_t)c->mtu - reserve;
-    uint32_t frames_cap = c->max_payload / (uint32_t)out_sz;
-    if (frames_cap < 1) {
-        frames_cap = 1;
+    if (cfg->type == CODEC_SBC) {
+        uint32_t frames_cap = c->max_payload / c->out_sz;
+        if (frames_cap < 1) {
+            frames_cap = 1;
+        }
+        if (frames_cap > ENC_MAX_FRAMES_PER_PKT) {
+            frames_cap = ENC_MAX_FRAMES_PER_PKT;
+        }
+        c->frames_cap = (uint8_t)frames_cap;
     }
-    if (frames_cap > ENC_MAX_FRAMES_PER_PKT) {
-        frames_cap = ENC_MAX_FRAMES_PER_PKT;
-    }
-    /* AAC 的 A2DP 载荷是"一个 LATM AudioMuxElement 包一个裸 AAC 帧"：
-       IDF btc_a2d_src_audio_data_send() 按整个 data_len 生成一次 LATM 头，
-       如果这里把多帧拼进同一个包，LATM 头会把多帧误认为一帧，接收端解码
-       会出错（表现为杂音/卡顿/断流）。因此 AAC 固定一帧一包。 */
-    if (cfg->type == CODEC_AAC) {
-        frames_cap = 1;
-    }
-    c->frames_cap = (uint8_t)frames_cap;
-    c->in_sz = (uint32_t)in_sz;
-    c->out_sz = (uint32_t)out_sz;
-    c->frame_samples = (uint32_t)in_sz / ((uint32_t)cfg->channels * 2u);
+
     c->acc_cap = c->in_sz + ENC_CHUNK_BYTES + 4u;
     c->pcm_acc = enc_alloc(c->acc_cap);
     c->out_buf = enc_alloc((size_t)c->out_sz);
@@ -452,14 +701,8 @@ static bool enc_ctx_open(enc_ctx_t *c, const codec_cfg_t *cfg,
         return false;
     }
 
-    if (cfg->type == CODEC_AAC) {
-        ESP_LOGI(TAG, "encoder ready: AAC-LC %u Hz %u ch, bitrate %u, frame %u smp %u/%u, "
-                      "%u frames/pkt (mtu %u)",
-                 (unsigned)c->fs, (unsigned)cfg->channels,
-                 (unsigned)aac.bitrate, (unsigned)c->frame_samples,
-                 (unsigned)c->in_sz, (unsigned)c->out_sz,
-                 (unsigned)c->frames_cap, (unsigned)c->mtu);
-    } else {
+    enc_info_publish(c);
+    if (cfg->type == CODEC_SBC) {
         ESP_LOGI(TAG, "encoder ready: SBC %u Hz %u ch, bl=%u sb=%u bp=%u, "
                       "frame %u smp %u/%u, %u frames/pkt (mtu %u)",
                  (unsigned)c->fs, (unsigned)cfg->channels,
@@ -536,7 +779,7 @@ static void enc_pending_new(enc_ctx_t *c, uint32_t len)
 }
 
 static void enc_queue_frame(enc_ctx_t *c, const uint8_t *data,
-                            uint32_t len, uint32_t samples)
+                            uint32_t len, uint32_t nframes, uint32_t samples)
 {
     if (c->pending != NULL &&
         (uint32_t)c->pending->data_len + len > c->max_payload) {
@@ -550,7 +793,7 @@ static void enc_queue_frame(enc_ctx_t *c, const uint8_t *data,
     }
     memcpy(c->pending->data + c->pending->data_len, data, len);
     c->pending->data_len = (uint16_t)(c->pending->data_len + len);
-    c->pending->number_frame++;
+    c->pending->number_frame = (uint16_t)(c->pending->number_frame + nframes);
     c->timestamp += samples;
 
     if (c->pending->number_frame >= c->frames_cap) {
@@ -558,23 +801,96 @@ static void enc_queue_frame(enc_ctx_t *c, const uint8_t *data,
     }
 }
 
-/* AAC 编码器若意外带上 ADTS 头，剥掉后再交给协议栈（协议栈补 LATM 头） */
-static uint32_t enc_aac_strip_adts(const uint8_t *in, uint32_t len,
-                                   const uint8_t **out)
+static void enc_note_encode_time(enc_ctx_t *c, int64_t t0)
 {
-    if (len >= 7 && in[0] == 0xFF && (in[1] & 0xF6) == 0xF0) {
-        uint32_t hdr = (in[1] & 0x01) ? 7u : 9u;
-        if (hdr < len) {
-            *out = in + hdr;
-            return len - hdr;
-        }
+    uint32_t us = (uint32_t)(esp_timer_get_time() - t0);
+    c->enc_us_sum += us;
+    if (us > c->enc_us_max) {
+        c->enc_us_max = us;
     }
-    *out = in;
-    return len;
+    c->enc_batches++;
 }
 
 static void enc_encode_one(enc_ctx_t *c)
 {
+    int64_t t0 = esp_timer_get_time();
+
+    if (c->type == CODEC_LDAC) {
+#if BT_A2DP_LDAC_SUPPORTED
+        int used = 0, bytes = 0, frames = 0;
+        int e = ldacBT_encode(c->h.ldac, c->pcm_acc, &used, c->out_buf,
+                              &bytes, &frames);
+        enc_note_encode_time(c, t0);
+        if (e != 0 || used != (int)c->in_sz || bytes < 0 || frames < 0) {
+            c->enc_errs++;
+            if (c->enc_errs == 1 || (c->enc_errs % 100u) == 0) {
+                ESP_LOGW(TAG, "LDAC encode failed: e=%d used=%d bytes=%d frames=%d (errs=%u)",
+                         e, used, bytes, frames, (unsigned)c->enc_errs);
+            }
+            return;
+        }
+        if (bytes == 0) {
+            return;   /* 编码器 priming */
+        }
+        if (frames <= 0 || frames > ENC_MAX_FRAMES_PER_PKT ||
+            (uint32_t)bytes > c->max_payload) {
+            c->drop_pkts++;
+            return;
+        }
+        enc_queue_frame(c, c->out_buf, (uint32_t)bytes, (uint32_t)frames,
+                        (uint32_t)frames * ENC_LDAC_FRAME_SAMPLES);
+#endif
+        return;
+    }
+
+    if (c->type == CODEC_AAC) {
+#if BT_A2DP_AAC_SUPPORTED
+        void *in_buffer = c->pcm_acc;
+        void *out_buffer = c->out_buf;
+        INT in_id = IN_AUDIO_DATA;
+        INT in_bytes = (INT)c->in_sz;
+        INT in_width = 2;
+        INT out_id = OUT_BITSTREAM_DATA;
+        INT out_bytes = (INT)c->out_sz;
+        INT out_width = 1;
+        AACENC_BufDesc in_desc = { 1, &in_buffer, &in_id, &in_bytes, &in_width };
+        AACENC_BufDesc out_desc = { 1, &out_buffer, &out_id, &out_bytes, &out_width };
+        AACENC_InArgs args;
+        AACENC_OutArgs result;
+        memset(&args, 0, sizeof(args));
+        memset(&result, 0, sizeof(result));
+        args.numInSamples = (INT)(c->in_sz / 2u);
+        AACENC_ERROR e = aacEncEncode(c->h.aac, &in_desc, &out_desc, &args, &result);
+        enc_note_encode_time(c, t0);
+        if (e != AACENC_OK || result.numInSamples != args.numInSamples ||
+            result.numOutBytes < 0) {
+            c->enc_errs++;
+            if (c->enc_errs == 1 || (c->enc_errs % 100u) == 0) {
+                ESP_LOGW(TAG, "AAC encode failed: %d in=%d/%d out=%d (errs=%u)",
+                         (int)e, (int)result.numInSamples, (int)args.numInSamples,
+                         (int)result.numOutBytes, (unsigned)c->enc_errs);
+            }
+            return;
+        }
+        uint32_t len = (uint32_t)result.numOutBytes;
+        if (len == 0) {
+            return;
+        }
+        if (len > c->max_payload) {
+            c->drop_pkts++;
+            if (c->drop_pkts == 1 || (c->drop_pkts % 100u) == 0) {
+                ESP_LOGW(TAG, "AAC frame %u B > payload %u B (mtu %u), dropped (drops=%u)",
+                         (unsigned)len, (unsigned)c->max_payload,
+                         (unsigned)c->mtu, (unsigned)c->drop_pkts);
+            }
+            return;
+        }
+        enc_queue_frame(c, c->out_buf, len, 1, c->frame_samples);
+#endif
+        return;
+    }
+
+    /* SBC */
     esp_audio_enc_in_frame_t in = {
         .buffer = c->pcm_acc,
         .len = c->in_sz,
@@ -585,11 +901,12 @@ static void enc_encode_one(enc_ctx_t *c)
         .encoded_bytes = 0,
         .pts = 0,
     };
-    esp_audio_err_t err = esp_audio_enc_process(c->enc, &in, &out);
+    esp_audio_err_t err = esp_audio_enc_process(c->h.sbc, &in, &out);
+    enc_note_encode_time(c, t0);
     if (err != ESP_AUDIO_ERR_OK) {
         c->enc_errs++;
         if (c->enc_errs == 1 || (c->enc_errs % 100u) == 0) {
-            ESP_LOGW(TAG, "encode failed: %d (errs=%u)", (int)err,
+            ESP_LOGW(TAG, "SBC encode failed: %d (errs=%u)", (int)err,
                      (unsigned)c->enc_errs);
         }
         return;
@@ -597,17 +914,11 @@ static void enc_encode_one(enc_ctx_t *c)
     if (out.encoded_bytes == 0) {
         return;
     }
-
-    const uint8_t *data = c->out_buf;
-    uint32_t len = out.encoded_bytes;
-    if (c->type == CODEC_AAC) {
-        len = enc_aac_strip_adts(c->out_buf, len, &data);
-    }
-    if (len > c->max_payload) {
+    if (out.encoded_bytes > c->max_payload) {
         c->drop_pkts++;
         return;
     }
-    enc_queue_frame(c, data, len, c->frame_samples);
+    enc_queue_frame(c, c->out_buf, out.encoded_bytes, 1, c->frame_samples);
 }
 
 /*
@@ -683,13 +994,13 @@ static void enc_task(void *arg)
             continue;
         }
         if (hdl == 0 || cfg.type == CODEC_NONE) {
-            if (ctx.enc != NULL) {
+            if (ctx.type != CODEC_NONE) {
                 enc_ctx_close(&ctx);
             }
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20));
             continue;
         }
-        if (ctx.enc == NULL || ctx.gen != gen ||
+        if (ctx.type == CODEC_NONE || ctx.gen != gen ||
             ctx.conn_hdl != hdl || ctx.mtu != mtu) {
             enc_ctx_close(&ctx);
             if (!enc_ctx_open(&ctx, &cfg, gen, hdl, mtu)) {
@@ -739,12 +1050,14 @@ static void enc_task(void *arg)
         int64_t log_now = esp_timer_get_time();
         if (log_now - last_log >= ENC_LOG_US) {
             last_log = log_now;
+            uint32_t avg_us = ctx.enc_batches ? (ctx.enc_us_sum / ctx.enc_batches) : 0;
             ESP_LOGI(TAG, "pkt sent=%u drop=%u err=%u under=%u ring=%u%% "
-                          "delay=%u.%ums",
+                          "delay=%u.%ums enc=%lu/%luus",
                      (unsigned)ctx.sent_pkts, (unsigned)ctx.drop_pkts,
                      (unsigned)ctx.enc_errs, (unsigned)ctx.under_chunks,
                      enc_ring_pct(), (unsigned)(s_sink_delay / 10),
-                     (unsigned)(s_sink_delay % 10));
+                     (unsigned)(s_sink_delay % 10), (unsigned long)avg_us,
+                     (unsigned long)ctx.enc_us_max);
         }
     }
 }
@@ -761,12 +1074,15 @@ void bt_a2dp_encoder_init(void)
     s_inited = true;
 
     memset(&s_cfg, 0, sizeof(s_cfg));
+    memset(&s_info, 0, sizeof(s_info));
     s_cfg.fs = 44100;
     s_cfg.channels = 2;
     s_gen = 0;
     s_conn_hdl = 0;
     s_mtu = ENC_DEFAULT_MTU;
     s_run = false;
+    s_pref = bt_store_get_codec_pref();
+    s_ldac_quality = bt_store_get_ldac_quality();
 
     esp_audio_err_t r = esp_sbc_enc_register();
     if (r == ESP_AUDIO_ERR_OK || r == ESP_AUDIO_ERR_ALREADY_EXIST) {
@@ -776,27 +1092,87 @@ void bt_a2dp_encoder_init(void)
     }
 
 #if BT_A2DP_AAC_SUPPORTED
-    r = esp_aac_enc_register();
-    if (r == ESP_AUDIO_ERR_OK || r == ESP_AUDIO_ERR_ALREADY_EXIST) {
-        s_aac_ok = true;
-    } else {
-        ESP_LOGW(TAG, "AAC encoder register failed: %d", (int)r);
-    }
+    s_aac_ok = true;   /* FDK AAC 编译进固件即支持，无需注册 */
 #endif
+    s_ldac_ok = true;  /* libldac 编译进固件即支持 */
 
     if (task_create_psram_stack(enc_task, "bt_a2dp_enc", ENC_TASK_STACK,
                                 NULL, ENC_TASK_PRIO, &s_task,
                                 ENC_TASK_CORE) != pdPASS) {
         ESP_LOGE(TAG, "create encoder task failed");
     } else {
-        ESP_LOGI(TAG, "encoder task ready (SBC=%d AAC=%d)",
-                 s_sbc_ok ? 1 : 0, s_aac_ok ? 1 : 0);
+        ESP_LOGI(TAG, "encoder task ready (SBC=%d AAC=%d LDAC=%d pref=%u ldac_q=%u)",
+                 s_sbc_ok ? 1 : 0, s_aac_ok ? 1 : 0, s_ldac_ok ? 1 : 0,
+                 (unsigned)s_pref, (unsigned)s_ldac_quality);
+    }
+}
+
+void bt_a2dp_encoder_set_pref(uint8_t pref)
+{
+    if (pref > BT_CODEC_PREF_MAX) {
+        pref = BT_CODEC_PREF_AUTO;
+    }
+    taskENTER_CRITICAL(&s_mux);
+    s_pref = pref;
+    taskEXIT_CRITICAL(&s_mux);
+    ESP_LOGI(TAG, "codec preference -> %u", (unsigned)pref);
+}
+
+uint8_t bt_a2dp_encoder_get_pref(void)
+{
+    uint8_t p;
+    taskENTER_CRITICAL(&s_mux);
+    p = s_pref;
+    taskEXIT_CRITICAL(&s_mux);
+    return p;
+}
+
+void bt_a2dp_encoder_set_ldac_quality(uint8_t quality)
+{
+    if (quality > BT_LDAC_QUALITY_MAX) {
+        quality = BT_LDAC_QUALITY_SQ;
+    }
+    taskENTER_CRITICAL(&s_mux);
+    bool changed = (s_ldac_quality != quality);
+    s_ldac_quality = quality;
+    if (changed) {
+        s_gen++;
+    }
+    taskEXIT_CRITICAL(&s_mux);
+    if (changed) {
+        ESP_LOGI(TAG, "LDAC quality -> %u (0=HQ 990k, 1=SQ 660k, 2=MQ 330k)",
+                 (unsigned)quality);
+        enc_wake();
     }
 }
 
 void bt_a2dp_encoder_register_seps(void)
 {
-    if (s_sbc_ok) {
+    uint8_t pref = bt_a2dp_encoder_get_pref();
+    bool want_ldac = s_ldac_ok && (pref == BT_CODEC_PREF_AUTO || pref == BT_CODEC_PREF_LDAC);
+    bool want_sbc  = s_sbc_ok  && (pref == BT_CODEC_PREF_AUTO || pref == BT_CODEC_PREF_SBC);
+    bool want_aac  = s_aac_ok  && (pref == BT_CODEC_PREF_AUTO || pref == BT_CODEC_PREF_AAC);
+    uint8_t seid = 0;
+
+    /* LDAC 先注册（seid 最小 → 发起协商时优先级最高）。 */
+    if (want_ldac) {
+        esp_a2d_mcc_t mcc;
+        memset(&mcc, 0, sizeof(mcc));
+        mcc.type = ESP_A2D_MCT_NON_A2DP;
+        const uint8_t cie[BT_LDAC_CIE_LEN] = {
+            0x2d, 0x01, 0x00, 0x00, 0xaa, 0x00,
+            BT_LDAC_RATES, BT_LDAC_STEREO,
+        };
+        memcpy(mcc.cie.vendor_info, cie, sizeof(cie));
+        esp_err_t err = esp_a2d_source_register_stream_endpoint(seid, &mcc);
+        ESP_LOGI(TAG, "source LDAC SEP (seid %u) register: %s",
+                 (unsigned)seid, esp_err_to_name(err));
+        if (err == ESP_OK) {
+            seid++;
+        }
+    }
+
+    if (want_sbc) {
         esp_a2d_mcc_t mcc;
         memset(&mcc, 0, sizeof(mcc));
         mcc.type = ESP_A2D_MCT_SBC;
@@ -815,13 +1191,16 @@ void bt_a2dp_encoder_register_seps(void)
                                       ESP_A2D_SBC_CIE_ALLOC_MTHD_SNR;
         mcc.cie.sbc_info.min_bitpool = 2;
         mcc.cie.sbc_info.max_bitpool = 53;
-        esp_err_t err = esp_a2d_source_register_stream_endpoint(0, &mcc);
-        ESP_LOGI(TAG, "source SBC SEP (seid 0) register: %s",
-                 esp_err_to_name(err));
+        esp_err_t err = esp_a2d_source_register_stream_endpoint(seid, &mcc);
+        ESP_LOGI(TAG, "source SBC SEP (seid %u) register: %s",
+                 (unsigned)seid, esp_err_to_name(err));
+        if (err == ESP_OK) {
+            seid++;
+        }
     }
 
 #if BT_A2DP_AAC_SUPPORTED
-    if (s_aac_ok) {
+    if (want_aac) {
         esp_a2d_mcc_t aac;
         memset(&aac, 0, sizeof(aac));
         aac.type = ESP_A2D_MCT_M24;
@@ -838,11 +1217,18 @@ void bt_a2dp_encoder_register_seps(void)
         aac.cie.m24_info.br1 = (uint8_t)((br >> 16) & ESP_A2D_M24_CIE_BR1_MSK);
         aac.cie.m24_info.br2 = (uint8_t)((br >> 8) & ESP_A2D_M24_CIE_BR2_MSK);
         aac.cie.m24_info.br3 = (uint8_t)(br & ESP_A2D_M24_CIE_BR3_MSK);
-        esp_err_t err = esp_a2d_source_register_stream_endpoint(1, &aac);
-        ESP_LOGI(TAG, "source AAC SEP (seid 1) register: %s (br=%u)",
-                 esp_err_to_name(err), (unsigned)br);
+        esp_err_t err = esp_a2d_source_register_stream_endpoint(seid, &aac);
+        ESP_LOGI(TAG, "source AAC SEP (seid %u) register: %s (br=%u)",
+                 (unsigned)seid, esp_err_to_name(err), (unsigned)br);
+        if (err == ESP_OK) {
+            seid++;
+        }
     }
 #endif
+
+    ESP_LOGI(TAG, "A2DP source SEPs registered: %u (pref=%u ldac=%d sbc=%d aac=%d)",
+             (unsigned)seid, (unsigned)pref, want_ldac ? 1 : 0,
+             want_sbc ? 1 : 0, want_aac ? 1 : 0);
 }
 
 void bt_a2dp_encoder_set_link(uint16_t conn_hdl, uint16_t mtu)
@@ -851,6 +1237,9 @@ void bt_a2dp_encoder_set_link(uint16_t conn_hdl, uint16_t mtu)
     s_conn_hdl = conn_hdl;
     s_mtu = (mtu != 0) ? mtu : ENC_DEFAULT_MTU;
     s_gen++;
+    if (conn_hdl == 0) {
+        memset(&s_info, 0, sizeof(s_info));
+    }
     taskEXIT_CRITICAL(&s_mux);
     enc_wake();
 }
@@ -867,6 +1256,7 @@ uint32_t bt_a2dp_encoder_set_codec(const esp_a2d_mcc_t *mcc)
         taskENTER_CRITICAL(&s_mux);
         s_cfg.type = CODEC_NONE;
         s_gen++;
+        memset(&s_info, 0, sizeof(s_info));
         taskEXIT_CRITICAL(&s_mux);
         enc_wake();
         ESP_LOGE(TAG, "unsupported A2DP codec type %d", mcc ? (int)mcc->type : -1);
@@ -877,12 +1267,16 @@ uint32_t bt_a2dp_encoder_set_codec(const esp_a2d_mcc_t *mcc)
     s_cfg = cfg;
     s_gen++;
     taskEXIT_CRITICAL(&s_mux);
+    enc_info_publish_cfg(&cfg);
     enc_wake();
 
     if (cfg.type == CODEC_AAC) {
         ESP_LOGI(TAG, "A2DP codec: AAC-LC %u Hz %u ch br=%u",
                  (unsigned)cfg.fs, (unsigned)cfg.channels,
                  (unsigned)cfg.aac_bitrate);
+    } else if (cfg.type == CODEC_LDAC) {
+        ESP_LOGI(TAG, "A2DP codec: LDAC %u Hz 2ch",
+                 (unsigned)cfg.fs);
     } else {
         ESP_LOGI(TAG, "A2DP codec: SBC %u Hz %u ch mode=%d bl=%u sb=%u bp=%u",
                  (unsigned)cfg.fs, (unsigned)cfg.channels,
@@ -912,4 +1306,15 @@ void bt_a2dp_encoder_stop(void)
     }
     taskEXIT_CRITICAL(&s_mux);
     enc_wake();
+}
+
+bool bt_a2dp_encoder_get_info(bt_a2dp_codec_info_t *out)
+{
+    if (out == NULL) {
+        return false;
+    }
+    taskENTER_CRITICAL(&s_mux);
+    *out = s_info;
+    taskEXIT_CRITICAL(&s_mux);
+    return out->type != BT_A2DP_CODEC_NONE;
 }

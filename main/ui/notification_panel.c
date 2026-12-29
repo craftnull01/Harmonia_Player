@@ -1,6 +1,5 @@
 #include "ui/notification_panel.h"
 #include "ui/battery_indicator.h"
-#include "ui/bt_quick_panel.h"
 #include "ui/clock_display.h"
 #include "ui/list_common.h"
 #include "ui/settings/settings_menu.h"
@@ -151,15 +150,13 @@ static lv_obj_t *s_media_bits = NULL;
 static lv_obj_t *s_media_rate = NULL;
 
 /* 蓝牙卡片（取代原来的圆形开关按钮；2026-12-15 按截图改版）。
-   点击 = 开/关蓝牙；长按 = 弹出蓝牙快速面板（设备列表 + 设置入口，
-   见 ui/bt_quick_panel.c）。
+   点击 = 开/关蓝牙。
    颜色指示状态：关=深灰、开未连=蓝、已连接=黄（黑图标）。 */
 static lv_obj_t *s_bt_card = NULL;
 static lv_obj_t *s_bt_icon_bg = NULL;
 static lv_obj_t *s_bt_btn_lbl = NULL;
 static lv_obj_t *s_bt_status_label = NULL;
 static int s_bt_btn_state = -1;      /* 0=关 1=开未连 2=已连接（上次刷新值） */
-static bool s_bt_long_pressed = false;
 
 /* 面板拖拽状态 */
 static bool dragging = false;
@@ -630,35 +627,13 @@ static void notif_refresh_bt_btn(void)
     }
 }
 
-/* 蓝牙按钮：点击开/关蓝牙；长按弹出设备列表快速连接。
-   长按后松开 LVGL 仍会发送 CLICKED，用 s_bt_long_pressed 忽略。
+/* 蓝牙按钮：点击开/关蓝牙。
    ⚠ 安全飞地页（dac_mode）：这里是蓝牙「接收」（A2DP Sink）角色，
      **没有** Source 开关可切 —— 按钮在 content_create 里已清掉 CLICKABLE，
      点了完全无反应（无 Toast、无按下高亮）。 */
 static void bt_btn_cb(lv_event_t *e)
 {
-    lv_event_code_t code = lv_event_get_code(e);
-
-    if (code == LV_EVENT_PRESSED) {
-        s_bt_long_pressed = false;
-        return;
-    }
-    if (code == LV_EVENT_LONG_PRESSED) {
-        s_bt_long_pressed = true;
-        notif_animate_to(PANEL_CLOSED_Y);
-        if (!bt_service_is_enabled()) {
-            ui_toast_show("蓝牙已关闭，请先在设置中开启");
-            return;
-        }
-        ESP_LOGI(TAG, "long press BT button: open quick panel");
-        bt_quick_panel_show();
-        return;
-    }
-    if (code == LV_EVENT_CLICKED) {
-        if (s_bt_long_pressed) {
-            s_bt_long_pressed = false;
-            return;
-        }
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
         bool on = !bt_service_is_enabled();
         bt_service_set_enabled(on);
         ui_toast_show(on ? "蓝牙已开启" : "蓝牙已关闭");

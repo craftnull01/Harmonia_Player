@@ -316,10 +316,11 @@ CONFIG_BT_BLUEDROID_ENABLED=y
 CONFIG_BT_CLASSIC_ENABLED=y
 CONFIG_BT_A2DP_ENABLE=y
 CONFIG_BT_A2DP_USE_EXTERNAL_CODEC=y
-# Source 端同时声明 SBC 与 AAC-LC 两个 SEP：SBC 兼容性最好、优先；
-# 遇到只支持 AAC 的耳机时由协议栈回退到 AAC。SEP 上限需 ≥2。
+# Source 端同时声明 LDAC / SBC / AAC-LC 三个 SEP：自动模式下优先 LDAC，
+# 其次 SBC（兼容性最好），只支持 AAC 的耳机回退到 AAC。SEP 上限需 ≥3。
+# ⚠ 3 个 SEP 依赖 cmake/ldac_transport.cmake 的 AVDT_CODEC_SIZE=11 overlay。
 CONFIG_BT_A2DP_CODEC_AAC_ENABLED=y
-CONFIG_BT_A2DP_SEP_NUM_MAX=2
+CONFIG_BT_A2DP_SEP_NUM_MAX=3
 CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY=y
 CONFIG_BT_BLE_ENABLED=n
 # ⚠ 核绑定要用 choice 符号：直接写 CONFIG_BT_CTRL_PINNED_TO_CORE=1 会被
@@ -355,12 +356,12 @@ CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST=y
 # ===========================================================================
 # A2DP external codec 的编解码器裁剪（espressif/esp_audio_codec）
 # ===========================================================================
-# 本工程用 SBC + AAC-LC（SBC 兼容性最好、A2DP 强制支持；AAC 作为只支持
-# AAC 的耳机的兜底）。esp_audio_codec 是**预编译库**，Kconfig 只影响
+# 2026-12 起：SBC 仍用 esp_audio_codec 的 esp_sbc_enc_*，AAC-LC 改用本地
+# components/fdk-aac（支持按 MTU 限峰值码率），LDAC 用 components/libldac。
+# 因此这里只保留 SBC 编码器，AAC 编码器关掉（不再调用 esp_aac_enc_register）。
+# esp_audio_codec 是**预编译库**，Kconfig 只影响
 # esp_audio_dec_register_default()/esp_audio_enc_register_default() 里登记哪些
-# 编解码器；我们显式调用 esp_sbc_*_register()/esp_aac_enc_register()，所以这里
-# 关掉其它编解码器有两个作用：① 明确意图（不会误以为支持 MP3 等）；② 万一以后
-# 有代码调 register_default，也不会把整套编解码器都链进固件（体积）。
+# 编解码器；关掉不用的编解码器可缩小固件体积。
 CONFIG_AUDIO_DECODER_AAC_SUPPORT=n
 CONFIG_AUDIO_DECODER_MP3_SUPPORT=n
 CONFIG_AUDIO_DECODER_G711_SUPPORT=n
@@ -375,7 +376,7 @@ CONFIG_AUDIO_DECODER_PCM_SUPPORT=n
 CONFIG_AUDIO_DECODER_LC3_SUPPORT=n
 CONFIG_AUDIO_DECODER_G722_SUPPORT=n
 CONFIG_AUDIO_DECODER_SBC_SUPPORT=y
-CONFIG_AUDIO_ENCODER_AAC_SUPPORT=y
+CONFIG_AUDIO_ENCODER_AAC_SUPPORT=n
 CONFIG_AUDIO_ENCODER_G711_SUPPORT=n
 CONFIG_AUDIO_ENCODER_AMRNB_SUPPORT=n
 CONFIG_AUDIO_ENCODER_AMRWB_SUPPORT=n

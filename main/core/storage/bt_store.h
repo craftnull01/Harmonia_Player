@@ -52,6 +52,19 @@ extern "C" {
 /** 最多保存的蓝牙设备数（超出后配对新设备会提示先删除一个） */
 #define BT_STORE_MAX_DEVICES  5
 
+/* 蓝牙编码偏好（全局 NVS 记忆；0~3） */
+#define BT_CODEC_PREF_AUTO  0   /* 自动：LDAC → SBC → AAC（按本地 SEP 顺序） */
+#define BT_CODEC_PREF_LDAC  1   /* 仅 LDAC */
+#define BT_CODEC_PREF_AAC   2   /* 仅 AAC-LC */
+#define BT_CODEC_PREF_SBC   3   /* 仅 SBC */
+#define BT_CODEC_PREF_MAX   BT_CODEC_PREF_SBC
+
+/* LDAC 音质档位（0~2，对应 libldac 的 HQ/SQ/MQ） */
+#define BT_LDAC_QUALITY_HQ  0   /* 音质优先 990 kbps */
+#define BT_LDAC_QUALITY_SQ  1   /* 标准 660 kbps（默认） */
+#define BT_LDAC_QUALITY_MQ  2   /* 连接优先 330 kbps */
+#define BT_LDAC_QUALITY_MAX BT_LDAC_QUALITY_MQ
+
 /** 设备名最大长度（含结尾 '\0'；蓝牙 GAP 名字最长 248 字节，这里只存显示用短名） */
 #define BT_STORE_NAME_MAX     64
 
@@ -77,6 +90,20 @@ bool bt_store_get_enabled(void);
 
 /** @brief 记下蓝牙开关状态并立即写 NVS（切换开关时调用） */
 void bt_store_set_enabled(bool on);
+
+/* ---------------- 全局编码偏好 ---------------- */
+
+/** @brief 蓝牙编码偏好（BT_CODEC_PREF_*；默认自动） */
+uint8_t bt_store_get_codec_pref(void);
+
+/** @brief 保存蓝牙编码偏好（立即写 NVS；由调用方决定是否重启蓝牙生效） */
+void bt_store_set_codec_pref(uint8_t pref);
+
+/** @brief LDAC 音质档位（BT_LDAC_QUALITY_*；默认标准 660kbps） */
+uint8_t bt_store_get_ldac_quality(void);
+
+/** @brief 保存 LDAC 音质档位（立即写 NVS） */
+void bt_store_set_ldac_quality(uint8_t quality);
 
 /* ---------------- 设备表 ---------------- */
 
