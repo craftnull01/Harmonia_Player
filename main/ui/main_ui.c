@@ -1,5 +1,9 @@
 #include "ui/main_ui.h"
 
+/* 曲库条带式展开直接读写对象坐标，需要私有结构体定义。 */
+#include "src/core/lv_obj_private.h"
+#include "src/misc/lv_area_private.h"
+
 #include "core/fonts/system_font.h"
 #include "core/hardware/audio/audio.h"
 #include "core/hardware/audio/cs43131.h"
@@ -134,12 +138,14 @@ static const char *TAG = "harmonia_ui";
 #define SPEC_GRAVITY_Q4  3
 /* 曲库抽屉：页签置顶后给列表/自定义滚动条/动态字母轨让出完整高度。 */
 #define LIB_W                 404
+#define LIB_SCRIM_W           (HW - LIB_W)   /* 右侧 56px 半透明黑边 */
 #define LIB_TAB_H             46
 #define LIB_BODY_Y            LIB_TAB_H
 #define LIB_BODY_H            (HH - LIB_BODY_Y)
 #define LIB_LIST_W            350
 #define LIB_SCROLL_HIT_X      348
-#define LIB_SCROLL_HIT_W      19
+/* 热区收窄到 x363 止，与字母轨（x368 起）之间留 5px 死区防误触。 */
+#define LIB_SCROLL_HIT_W      15
 #define LIB_SCROLL_TRACK_X    352
 #define LIB_SCROLL_TRACK_Y    50
 #define LIB_SCROLL_TRACK_W    12
@@ -327,6 +333,9 @@ static uint8_t s_lib_tab_idx;
 static bool s_lib_folder_active;
 static uint32_t s_lib_folder_song_start;
 static uint32_t s_lib_folder_song_count;
+/* 上次进入的文件夹目录索引（UINT32_MAX=从未选过）：重开曲库默认恢复它。
+   仅在本次运行内有效；显式点“全部曲目”页签视为放弃记忆。 */
+static uint32_t s_lib_last_folder_di = UINT32_MAX;
 static uint32_t s_lib_first = UINT32_MAX;
 /* “全部曲目”最近一次滚动到的像素位置；切页签/筛选或重新打开时不能丢失。 */
 static int32_t s_lib_all_scroll_y;
@@ -335,12 +344,19 @@ static lv_obj_t *s_lib_scroll_track;
 static lv_obj_t *s_lib_scroll_thumb;
 static lv_obj_t *s_lib_scroll_hit;
 static lv_obj_t *s_lib_alpha_hit;
+static lv_obj_t *s_lib_scrim;
+static lv_obj_t *s_lib_drawer;
+/* 曲库抽屉当前展开宽度（0..460），条带式展开直接写坐标维护。 */
+static int32_t s_lib_sheet_w;
 static lv_obj_t *s_lib_alpha_lbl[LIB_ALPHA_MAX];
 static char s_lib_alpha_key[LIB_ALPHA_MAX];
 static uint32_t s_lib_alpha_first[LIB_ALPHA_MAX];
 static uint8_t s_lib_alpha_count;
 static int8_t s_lib_alpha_active = -1;
 static bool s_lib_alpha_touching;
+/* 点击字母轨后高亮锁定在点选的字母上，直到用户手动触摸列表/滚动条再交还
+ * 首字母跟随模式，避免松手后高亮跳回旧字母、滚动动画中逐字母上下跳动。 */
+static bool s_lib_alpha_hold;
 static int32_t s_lib_scroll_max;
 static int32_t s_lib_thumb_h;
 static int32_t s_lib_thumb_y;
@@ -559,12 +575,16 @@ static void overlay_clear_refs(void)
     s_lib_scroll_thumb = NULL;
     s_lib_scroll_hit = NULL;
     s_lib_alpha_hit = NULL;
+    s_lib_scrim = NULL;
+    s_lib_drawer = NULL;
+    s_lib_sheet_w = 0;
     for (int i = 0; i < LIB_ALPHA_MAX; ++i) {
         s_lib_alpha_lbl[i] = NULL;
     }
     s_lib_alpha_count = 0;
     s_lib_alpha_active = -1;
     s_lib_alpha_touching = false;
+    s_lib_alpha_hold = false;
     s_lib_scroll_max = 0;
     s_lib_thumb_h = 0;
     s_lib_thumb_y = 0;
@@ -653,6 +673,72 @@ static int sheet_clamp_progress(int progress)
     return progress;
 }
 
+/* 曲库抽屉专用：条带式展开。抽屉本体静止在最终位置（x0..404），宽度由 0 长到
+ * 404，右侧 56px 黑边按手指位置平移。每帧只失效「抽屉新露出/新遮住的边界条带 +
+ * 黑边新旧两区」，避免整层 460×460 平移导致每帧全屏重绘：40MHz QSPI 下全屏
+ * 刷显约 26ms（≈38fps 上限），条带式每帧仅几十 KB，可稳定贴合 16ms 刷新节拍。 */
+static void library_sheet_apply_progress(int progress)
+{
+    if (s_overlay == NULL || s_lib_drawer == NULL || s_lib_scrim == NULL) {
+        return;
+    }
+    int w = sheet_clamp_progress(progress);
+    int old_w = (int)s_lib_sheet_w;
+    if (w == old_w) {
+        return;
+    }
+    int old_drawer_w = old_w - LIB_SCRIM_W;
+    if (old_drawer_w < 0) {
+        old_drawer_w = 0;
+    }
+    if (old_drawer_w > LIB_W) {
+        old_drawer_w = LIB_W;
+    }
+    int drawer_w = w - LIB_SCRIM_W;
+    if (drawer_w < 0) {
+        drawer_w = 0;
+    }
+    if (drawer_w > LIB_W) {
+        drawer_w = LIB_W;
+    }
+
+    /* 直接维护坐标：lv_obj_set_* 会对整对象失效，这里只手工失效边界条带。 */
+    s_overlay->coords.x2 = s_overlay->coords.x1 + w - 1;
+    s_lib_drawer->coords.x2 = s_lib_drawer->coords.x1 + drawer_w - 1;
+    s_lib_scrim->coords.x1 = w - LIB_SCRIM_W;
+    s_lib_scrim->coords.x2 = w - 1;
+    s_lib_sheet_w = w;
+
+    /* 对屏根失效，保证条带变窄时露出的主屏区域（在覆盖层坐标之外）也重绘。 */
+    lv_obj_t *scr = lv_obj_get_parent(s_overlay);
+    lv_area_t a;
+    lv_area_t b;
+    lv_area_t screen_area = {0, 0, HW - 1, HH - 1};
+    /* 1) 抽屉右边界条带：新露出/新遮住的列。 */
+    if (drawer_w != old_drawer_w) {
+        a.x1 = drawer_w < old_drawer_w ? drawer_w : old_drawer_w;
+        a.x2 = (drawer_w > old_drawer_w ? drawer_w : old_drawer_w) - 1;
+        a.y1 = 0;
+        a.y2 = HH - 1;
+        b = a;
+        if (_lv_area_intersect(&b, &a, &screen_area)) {
+            lv_obj_invalidate_area(scr, &b);
+        }
+    }
+    /* 2) 黑边新旧两区：移动后露出的部分交还主屏，新覆盖的部分画黑边。 */
+    for (int i = 0; i < 2; ++i) {
+        int cw = (i == 0) ? old_w : w;
+        a.x1 = cw - LIB_SCRIM_W;
+        a.x2 = cw - 1;
+        a.y1 = 0;
+        a.y2 = HH - 1;
+        b = a;
+        if (_lv_area_intersect(&b, &a, &screen_area)) {
+            lv_obj_invalidate_area(scr, &b);
+        }
+    }
+}
+
 /* 三个抽屉共用进度：0 完全藏在屏外，460 完全展开；仅平移覆盖层，不重排子树。 */
 static void sheet_apply_progress(sheet_kind_t kind, int progress)
 {
@@ -668,8 +754,8 @@ static void sheet_apply_progress(sheet_kind_t kind, int progress)
         y = progress - SHEET_TRAVEL; /* 从顶边下滑 */
         break;
     case SHEET_LIBRARY:
-        x = progress - SHEET_TRAVEL; /* 从左边滑入 */
-        break;
+        library_sheet_apply_progress(progress); /* 条带式展开，不走整层平移 */
+        return;
     case SHEET_LYRICS:
         y = SHEET_TRAVEL - progress; /* 从底边上滑 */
         break;
@@ -2159,6 +2245,11 @@ static void lib_scroll_update_visuals(int32_t sy)
     }
     lv_obj_remove_flag(s_lib_scroll_track, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(s_lib_scroll_thumb, LV_OBJ_FLAG_HIDDEN);
+    /* 拖拽滑块时位置完全跟手：不回读列表滚动位置再回写，避免两套
+     * 取整/钳制公式往返造成的上下抖动。松手后再做一次精确吸附。 */
+    if (s_lib_scroll_dragging) {
+        return;
+    }
     if (sy < 0) {
         sy = 0;
     }
@@ -2179,7 +2270,9 @@ static void lib_scroll_update_visuals(int32_t sy)
 static void lib_alpha_style(void)
 {
     int active = -1;
-    if (s_lib_alpha_touching) {
+    if (s_lib_alpha_touching || s_lib_alpha_hold) {
+        /* 手指按在字母轨上，或刚点选过字母、尚未被新的手动操作接管：
+         * 高亮始终跟随点选的字母，不做首字母跟随，避免高亮上下跳动。 */
         active = (int)s_lib_alpha_active;
     } else if (s_lib_alpha_count > 0u) {
         for (int i = 0; i < (int)s_lib_alpha_count; ++i) {
@@ -2248,6 +2341,7 @@ static void lib_alpha_build_index(uint32_t start, uint32_t count)
     }
     s_lib_alpha_count = 0;
     s_lib_alpha_active = -1;
+    s_lib_alpha_hold = false;
     /* 下面先把所有可见字母恢复为普通样式，再让 lib_alpha_style 重新着色。 */
     s_lib_alpha_painted = -2;
 
@@ -2593,7 +2687,9 @@ static void lib_scroll_to_local(uint32_t local)
         y = s_lib_scroll_max;
     }
     s_lib_updating = true;
-    lv_obj_scroll_to_y(s_lib_list, y, LV_ANIM_OFF);
+    /* 平滑滚动：手指沿字母轨滑动时逐字母追目标位，动画可重定向，
+     * 列表与滑块全程跟手，不再逐组瞬跳。 */
+    lv_obj_scroll_to_y(s_lib_list, y, LV_ANIM_ON);
     s_lib_updating = false;
     lib_refresh_rows(false);
 }
@@ -2625,15 +2721,34 @@ static void lib_scroll_drag_to(int32_t pointer_y)
     lib_refresh_rows(false);
 }
 
+/* 抽屉未完全展开或正在滑动/动画时不响应内部控件：条带式展开期间抽屉内容静止，
+ * 子控件坐标仍落在最终位置，直接命中会把触摸投到被裁剪隐藏的区域上。 */
+static bool lib_sheet_inactive(void)
+{
+    return s_sheet_dragging || s_sheet_animating || s_sheet_progress < SHEET_TRAVEL;
+}
+
+/* 手动触摸列表/行时，字母轨高亮交还首字母跟随模式。行上的按压会冒泡到这里。 */
+static void lib_list_press_cb(lv_event_t *e)
+{
+    (void)e;
+    s_lib_alpha_hold = false;
+    lib_alpha_style();
+}
+
 /* 透明热区在滚动条上方：支持拖滑块、拖槽兜底以及点槽跳转。 */
 static void lib_scroll_hit_cb(lv_event_t *e)
 {
-    if (s_page != PAGE_LIBRARY) {
+    if (s_page != PAGE_LIBRARY || lib_sheet_inactive()) {
         return;
     }
     lv_event_code_t code = lv_event_get_code(e);
     if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
         s_lib_scroll_dragging = false;
+        /* 松手后按列表实际滚动位置把滑块精确吸附，抹平拖拽中的取整误差。 */
+        if (s_lib_scroll_max > 0 && s_lib_thumb_h > 0 && s_lib_list != NULL) {
+            lib_scroll_update_visuals(lv_obj_get_scroll_y(s_lib_list));
+        }
         return;
     }
     if (code != LV_EVENT_PRESSED && code != LV_EVENT_PRESSING) {
@@ -2649,6 +2764,8 @@ static void lib_scroll_hit_cb(lv_event_t *e)
     lv_point_t pt;
     lv_indev_get_point(indev, &pt);
     if (code == LV_EVENT_PRESSED) {
+        s_lib_alpha_hold = false;
+        lib_alpha_style();
         if (pt.y >= s_lib_thumb_y && pt.y < s_lib_thumb_y + s_lib_thumb_h) {
             s_lib_scroll_grab_y = pt.y - s_lib_thumb_y;
         } else {
@@ -2683,14 +2800,15 @@ static void lib_alpha_pick(int32_t pointer_y)
     }
     s_lib_alpha_touching = true;
     s_lib_alpha_active = (int8_t)idx;
+    s_lib_alpha_hold = true;
     lib_alpha_style();
     lib_scroll_to_local(s_lib_alpha_first[idx]);
 }
 
-/* 透明字母轨：按住或纵向拖动时直接定位该字母分组的首项。 */
+/* 透明字母轨：按住或纵向拖动时平滑滚动到该字母分组的首项。 */
 static void lib_alpha_hit_cb(lv_event_t *e)
 {
-    if (s_page != PAGE_LIBRARY) {
+    if (s_page != PAGE_LIBRARY || lib_sheet_inactive()) {
         return;
     }
     lv_event_code_t code = lv_event_get_code(e);
@@ -2716,7 +2834,7 @@ static void lib_alpha_hit_cb(lv_event_t *e)
 static void lib_row_cb(lv_event_t *e)
 {
     int slot = (int)(intptr_t)lv_event_get_user_data(e);
-    if (slot < 0 || slot >= LIB_ROWS) {
+    if (slot < 0 || slot >= LIB_ROWS || lib_sheet_inactive()) {
         return;
     }
     if (s_lib_row_kind[slot] == 0) {
@@ -2730,6 +2848,10 @@ static void lib_row_cb(lv_event_t *e)
         s_lib_folder_active = (de != NULL);
         s_lib_folder_song_start = start;
         s_lib_folder_song_count = count;
+        if (de != NULL) {
+            /* 记住最后进入的文件夹，下次打开曲库直接恢复。 */
+            s_lib_last_folder_di = s_lib_row_idx[slot];
+        }
         s_lib_tab_idx = 1;
         lib_tab_style();
         /* 新视图从目录内第一首开始；行号与播放索引仍是全库 gi，方便定位。 */
@@ -2745,12 +2867,16 @@ static void lib_row_cb(lv_event_t *e)
 static void lib_tab_cb(lv_event_t *e)
 {
     uint8_t tab = (uint8_t)(intptr_t)lv_event_get_user_data(e);
-    if (tab > 1 || s_page != PAGE_LIBRARY) {
+    if (tab > 1 || s_page != PAGE_LIBRARY || lib_sheet_inactive()) {
         return;
     }
     s_lib_tab_idx = tab;
-    /* 点击页签视为显式切换范围：特别是按“全部曲目”可退出目录筛选。 */
+    /* 点击页签视为显式切换范围：特别是按“全部曲目”可退出目录筛选，
+       同时放弃上次文件夹的记忆。 */
     s_lib_folder_active = false;
+    if (tab == 1u) {
+        s_lib_last_folder_di = UINT32_MAX;
+    }
     s_lib_folder_song_start = 0;
     s_lib_folder_song_count = 0;
     lib_tab_style();
@@ -2761,11 +2887,21 @@ static void library_open(void)
 {
     overlay_destroy_only();
     s_page = PAGE_LIBRARY;
-    /* 默认直接看全库；文件夹页签仍可切换并按名称查看目录。 */
+    /* 默认恢复上次进入的文件夹（若仍存在），否则直接看全库。 */
     s_lib_tab_idx = 1;
     s_lib_folder_active = false;
     s_lib_folder_song_start = 0;
     s_lib_folder_song_count = 0;
+    if (s_lib_last_folder_di != UINT32_MAX && s_lib_last_folder_di < playlist_dir_count()) {
+        const playlist_dir_entry_t *de = playlist_dir_at(s_lib_last_folder_di);
+        if (de != NULL) {
+            s_lib_folder_active = true;
+            s_lib_folder_song_start = de->song_start;
+            s_lib_folder_song_count = de->song_count;
+        } else {
+            s_lib_last_folder_di = UINT32_MAX;
+        }
+    }
     s_lib_scroll_max = 0;
     s_lib_thumb_h = 0;
     s_lib_thumb_y = 0;
@@ -2775,26 +2911,48 @@ static void library_open(void)
     s_lib_alpha_count = 0;
     s_lib_alpha_painted = -2;
     s_lib_spacer_h = UINT32_MAX;
+    s_lib_scrim = NULL;
+    s_lib_sheet_w = 0;
 
     s_overlay = lv_obj_create(lv_scr_act());
     lv_obj_remove_style_all(s_overlay);
     lv_obj_set_pos(s_overlay, 0, 0);
-    lv_obj_set_size(s_overlay, HW, HH);
-    lv_obj_set_style_bg_color(s_overlay, cc(HC_INK), 0);
-    lv_obj_set_style_bg_opa(s_overlay, LV_OPA_70, 0);
+    /* 宽度由 library_sheet_apply_progress 直接写坐标维护；建树期间挂 HIDDEN，
+     * 让全部子对象的失效被屏蔽（lv_obj_area_is_visible 会沿父链查 HIDDEN），
+     * 避免首帧把尚未露出的抽屉区域刷成底色。 */
+    lv_obj_set_size(s_overlay, 0, HH);
+    lv_obj_add_flag(s_overlay, LV_OBJ_FLAG_HIDDEN);
+    /* 覆盖层坐标直接维护，不参与任何布局重排（防止 Toast 等触发布局时复位宽度）。 */
+    lv_obj_add_flag(s_overlay, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    /* 半透明黑边改为独立窄条对象（见下），整层不再做 70% 混色，滑动更丝滑。 */
+    lv_obj_set_style_bg_opa(s_overlay, LV_OPA_TRANSP, 0);
     lv_obj_remove_flag(s_overlay, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(s_overlay, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(s_overlay, gesture_cb, LV_EVENT_ALL, NULL);
 
     lv_obj_t *drawer = lv_obj_create(s_overlay);
+    s_lib_drawer = drawer;
     lv_obj_remove_style_all(drawer);
     lv_obj_set_pos(drawer, 0, 0);
     lv_obj_set_size(drawer, LIB_W, HH);
     lv_obj_set_style_bg_color(drawer, cc(HC_PAPER), 0);
     lv_obj_set_style_bg_opa(drawer, LV_OPA_COVER, 0);
+    lv_obj_add_flag(drawer, LV_OBJ_FLAG_IGNORE_LAYOUT);
     /* 抽屉面板吃掉空白点击，只有右侧露出的 56px 区左滑才是返回。 */
     lv_obj_add_flag(drawer, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(drawer, LV_OBJ_FLAG_SCROLLABLE);
+
+    /* 右侧 56px 半透明黑边：独立对象，滑动动画每帧只对这条窄带做混色，
+       不再像以前那样对整层 460×460 做 70% alpha 混合，明显更顺滑。 */
+    s_lib_scrim = lv_obj_create(s_overlay);
+    lv_obj_remove_style_all(s_lib_scrim);
+    lv_obj_set_pos(s_lib_scrim, LIB_W, 0);
+    lv_obj_set_size(s_lib_scrim, HW - LIB_W, HH);
+    lv_obj_set_style_bg_color(s_lib_scrim, cc(HC_INK), 0);
+    lv_obj_set_style_bg_opa(s_lib_scrim, LV_OPA_70, 0);
+    lv_obj_add_flag(s_lib_scrim, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_add_flag(s_lib_scrim, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(s_lib_scrim, LV_OBJ_FLAG_SCROLLABLE);
 
     const lv_font_t *f_body = harmonia_font_cjk();
     const lv_font_t *f_title = harmonia_font_content();
@@ -2829,6 +2987,7 @@ static void library_open(void)
     lv_obj_set_scroll_dir(s_lib_list, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(s_lib_list, LV_SCROLLBAR_MODE_OFF);
     lv_obj_add_event_cb(s_lib_list, lib_scroll_cb, LV_EVENT_SCROLL, NULL);
+    lv_obj_add_event_cb(s_lib_list, lib_list_press_cb, LV_EVENT_PRESSED, NULL);
 
     s_lib_spacer = lv_obj_create(s_lib_list);
     lv_obj_remove_style_all(s_lib_spacer);
@@ -2891,6 +3050,9 @@ static void library_open(void)
 
     lib_tab_style();
     lib_refresh_rows(true);
+    /* 建树完成去掉 HIDDEN：此刻覆盖层宽度仍为 0（面积为空，不会触发整屏失效），
+     * 首帧只失效随后的 sheet_drag_update 提交的露出条带。 */
+    lv_obj_remove_flag(s_overlay, LV_OBJ_FLAG_HIDDEN);
     events_bubble_recursive(s_overlay);
 }
 

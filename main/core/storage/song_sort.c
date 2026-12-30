@@ -122,14 +122,30 @@ static uint64_t leading_number(const char *s)
     return v;
 }
 
-/* 中文首字母序号：1..26；无首字母（生僻字）返回 27 */
-static uint32_t cjk_initial_rank(const char *s)
+/* 排序主键：数字 0；A-Z 1..26（英文首字母与汉字拼音首字母合并成同一组）；
+   查不到拼音首字母的生僻汉字 27；其它符号 28。 */
+static uint32_t sort_primary_rank(const char *s)
 {
     size_t n = 0;
     const uint32_t cp = utf8_first_cp(s, &n);
-    const char ini = song_sort_pinyin_initial(cp);
     (void)n;
-    return (ini != 0) ? (uint32_t)(ini - 'A' + 1) : PINYIN_NO_INITIAL;
+    if (cp >= '0' && cp <= '9') {
+        return 0u;
+    }
+    if (cp >= 'A' && cp <= 'Z') {
+        return (uint32_t)(cp - 'A' + 1);
+    }
+    if (cp >= 'a' && cp <= 'z') {
+        return (uint32_t)(cp - 'a' + 1);
+    }
+    if (cp_is_cjk(cp)) {
+        const char ini = song_sort_pinyin_initial(cp);
+        if (ini != 0) {
+            return (uint32_t)(ini - 'A' + 1);
+        }
+        return PINYIN_NO_INITIAL;
+    }
+    return PINYIN_NO_INITIAL + 1u;
 }
 
 int song_sort_name_compare(const char *a, const char *b)
@@ -146,31 +162,26 @@ int song_sort_name_compare(const char *a, const char *b)
 
     const char *sa = skip_blanks(a);
     const char *sb = skip_blanks(b);
-    const song_sort_group_t ga = song_sort_group_of(sa);
-    const song_sort_group_t gb = song_sort_group_of(sb);
 
-    /* 1. 分组：数字 → 字母 → 中文 → 其它 */
-    if (ga != gb) {
-        return (ga < gb) ? -1 : 1;
+    /* 1. 主键：数字 → A-Z（英文首字母与汉字拼音首字母合并排序）→ 生僻汉字 → 其它 */
+    const uint32_t ra = sort_primary_rank(sa);
+    const uint32_t rb = sort_primary_rank(sb);
+    if (ra != rb) {
+        return (ra < rb) ? -1 : 1;
     }
 
-    /* 2. 分组内的一级排序 */
-    if (ga == SONG_SORT_GROUP_DIGIT) {
+    /* 2. 数字组内按数值大小（"2" 排在 "10" 前） */
+    if (ra == 0u) {
         const uint64_t na = leading_number(sa);
         const uint64_t nb = leading_number(sb);
         if (na != nb) {
             return (na < nb) ? -1 : 1;
         }
-    } else if (ga == SONG_SORT_GROUP_CJK) {
-        const uint32_t ra = cjk_initial_rank(sa);
-        const uint32_t rb = cjk_initial_rank(sb);
-        if (ra != rb) {
-            return (ra < rb) ? -1 : 1;
-        }
     }
 
-    /* 3. 同一组（或同首字母）内按名称比较：先大小写不敏感，再按原文
-         保证结果确定（UTF-8 字节序 == 码点序，中文按码点排）。 */
+    /* 3. 同一主键内按名称比较：先大小写不敏感，再按原文保证结果确定
+          （UTF-8 字节序 == 码点序）。ASCII 字节小于 UTF-8 多字节，
+          同一字母下英文自然排在汉字之前。 */
     int c = strcasecmp(sa, sb);
     if (c != 0) {
         return (c < 0) ? -1 : 1;
