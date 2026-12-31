@@ -1,0 +1,1701 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Harmonia Player · 黑胶唱机版</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Serif+SC:wght@300;400;500;600;700&family=Playfair+Display:wght@400;500;600&family=IBM+Plex+Mono:wght@300;400;500&display=swap">
+<style>
+:root{
+  --bg:#0A0806;
+  --screen:#0D0B09;
+  --case:#171310;
+  --paper:#EBE1CC;
+  --paper-rgb:235,225,204;
+  --rust-rgb:196,85,58;
+  --paper2:#E2D6BC;
+  --ink:#EDE4D2;
+  --ink2:#A99C86;
+  --ink3:#746A5A;
+  --ink4:#403A31;
+  --rust:#C4553A;
+  --line:rgba(var(--paper-rgb),.20);
+  --line2:rgba(var(--paper-rgb),.10);
+  --serif:"Noto Serif SC","Songti SC",Georgia,serif;
+  --disp:"Playfair Display","Noto Serif SC",Georgia,serif;
+  --mono:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{
+  background:
+    radial-gradient(120% 80% at 50% 0%,#1A1511 0%,#0A0806 60%,#070605 100%);
+  color:var(--ink);font-family:var(--serif);-webkit-font-smoothing:antialiased;
+  min-height:100vh;display:flex;align-items:center;justify-content:center;padding:28px 20px 40px;
+}
+body::before{
+  content:"";position:fixed;inset:0;pointer-events:none;opacity:.05;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='.5'/%3E%3C/svg%3E");
+}
+
+/* ===== 页面骨架 ===== */
+.stage{
+  display:grid;grid-template-columns:minmax(0,1fr) 404px;gap:44px;align-items:start;
+  width:100%;max-width:1010px;
+}
+.stage__left{display:flex;flex-direction:column;align-items:center;gap:16px}
+
+.device{
+  position:relative;width:540px;height:540px;border-radius:44px;padding:26px;
+  background:
+    linear-gradient(155deg,#221C16 0%,#171310 42%,#100D0A 100%);
+  box-shadow:
+    0 40px 80px rgba(0,0,0,.75),
+    0 2px 0 rgba(var(--paper-rgb),.07) inset,
+    0 0 0 1px rgba(var(--paper-rgb),.10),
+    0 0 0 9px rgba(12,9,7,.9);
+}
+.device::before{
+  content:"";position:absolute;inset:14px;border-radius:34px;border:1px solid rgba(var(--paper-rgb),.05);pointer-events:none;
+}
+.device__screw{
+  position:absolute;width:5px;height:5px;border-radius:50%;
+  background:radial-gradient(circle at 35% 30%,#6B6154,#2A241D 70%);
+  box-shadow:0 0 0 1px rgba(0,0,0,.6),inset 0 1px 1px rgba(255,255,255,.2);
+}
+.device__screw.s1{left:13px;top:13px}.device__screw.s2{right:13px;top:13px}
+.device__screw.s3{left:13px;bottom:13px}.device__screw.s4{right:13px;bottom:13px}
+.device__btn{
+  position:absolute;left:50%;transform:translateX(-50%);width:74px;height:5px;border-radius:3px;
+  background:linear-gradient(180deg,#3A3229,#1B1712);box-shadow:inset 0 1px 0 rgba(255,255,255,.12);cursor:pointer;
+}
+.device__btn--top{top:12px}
+.device__btn--bottom{bottom:12px}
+.device__btn:active{background:#4A4033}
+.device__caption{
+  font-family:var(--mono);font-size:8px;letter-spacing:.16em;color:var(--ink4);text-transform:uppercase;text-align:center;
+}
+.device__caption b{color:var(--ink3);font-weight:400}
+
+.screen{
+  position:relative;width:460px;height:460px;border-radius:26px;overflow:hidden;background:var(--screen);
+  box-shadow:
+    inset 0 0 0 1px rgba(var(--paper-rgb),.10),
+    inset 0 0 70px rgba(0,0,0,.9),
+    0 0 0 1px rgba(0,0,0,.8);
+  isolation:isolate;touch-action:none;user-select:none;font-feature-settings:"tnum";
+}
+.screen::after{
+  content:"";position:absolute;inset:0;pointer-events:none;z-index:98;opacity:.5;
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23g)' opacity='.4'/%3E%3C/svg%3E"),
+    radial-gradient(115% 95% at 50% 45%,transparent 55%,rgba(0,0,0,.6) 100%);
+  background-size:120px 120px,auto;
+  mix-blend-mode:overlay;
+}
+
+/* ===== 视图 ===== */
+.view{
+  position:absolute;inset:0;opacity:0;pointer-events:none;z-index:2;background:var(--screen);
+  transition:transform .34s cubic-bezier(.2,.75,.25,1),opacity .24s ease;
+}
+.view.is-active{opacity:1;pointer-events:auto;transform:none !important;z-index:6}
+.view--control{transform:translateY(-100%);background:linear-gradient(180deg,#12100C 0%,#0B0908 100%)}
+.view--library{width:100%;transform:translateX(-100%)}
+.view--lyrics{transform:translateY(100%);background:linear-gradient(180deg,#0C0A08 0%,#100D0A 48%,#0A0806 100%)}
+.view--settings{transform:translateY(12px)}
+.view--sub{transform:translateY(12px)}
+.view--clock{transform:scale(.985);background:radial-gradient(circle at 50% 45%,#14100C 0%,#080706 70%)}
+.scrim{position:absolute;inset:0;background:rgba(4,3,2,.66);opacity:0;pointer-events:none;z-index:5;transition:opacity .3s}
+.scrim.on{opacity:1;pointer-events:auto}
+
+/* ===== 顶栏 ===== */
+.bar{
+  position:absolute;top:0;left:0;right:0;height:30px;display:flex;align-items:center;justify-content:space-between;
+  padding:0 24px;font-family:var(--mono);font-size:6.5px;letter-spacing:.26em;color:var(--ink3);
+  text-transform:uppercase;border-bottom:1px solid rgba(var(--paper-rgb),.07);z-index:9;
+}
+.bar b{color:var(--rust);font-weight:400;margin-right:5px;font-size:6px}
+.bar__r{display:flex;align-items:center;gap:6px;color:var(--ink2)}
+.bat{width:22px;height:9px;border:1px solid rgba(var(--paper-rgb),.28);border-radius:1px;position:relative;display:block}
+.bat::after{content:"";position:absolute;right:-3px;top:2px;width:2px;height:4px;background:rgba(var(--paper-rgb),.28)}
+.bat i{position:absolute;left:1px;top:1px;bottom:1px;background:var(--paper);display:block}
+.pip{width:4px;height:4px;border-radius:50%;background:rgba(var(--paper-rgb),.4);display:block}
+.pip--o{background:var(--rust)}
+
+/* ===== 播放仪 ===== */
+.p-head{position:absolute;top:36px;left:24px;right:96px;z-index:5}
+.p-head .row1{display:flex;align-items:center;gap:8px}
+.p-head .mark{width:5px;height:5px;border-radius:50%;background:var(--rust);flex:none}
+.p-title{
+  font-family:var(--serif);font-size:21px;font-weight:600;letter-spacing:.01em;line-height:1.3;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#F2EADA;
+}
+.p-sub{
+  margin-top:4px;margin-left:13px;font-family:var(--mono);font-size:7.5px;letter-spacing:.2em;
+  color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.p-tags{position:absolute;top:38px;right:24px;display:flex;flex-direction:column;align-items:flex-end;gap:2px;z-index:5}
+.p-tags span{font-family:var(--mono);font-size:6.5px;letter-spacing:.18em;color:var(--ink3)}
+.p-tags span.o{color:var(--rust)}
+
+/* 唱盘 */
+.deck{position:absolute;left:0;right:0;top:82px;height:266px;z-index:3}
+.disc{
+  position:absolute;left:50%;top:0;width:258px;height:258px;margin-left:-129px;border-radius:50%;
+  background:
+    repeating-radial-gradient(circle at 50% 50%,rgba(255,255,255,.055) 0 .7px,rgba(0,0,0,.42) .7px 2.6px),
+    radial-gradient(circle at 50% 50%,#211C18 0 27%,#100E0C 58%,#191512 100%);
+  box-shadow:
+    0 26px 50px rgba(0,0,0,.85),
+    0 0 0 1px rgba(var(--paper-rgb),.10),
+    inset 0 0 0 1px rgba(255,255,255,.07),
+    inset 0 0 46px rgba(0,0,0,.85);
+}
+@keyframes spin{to{transform:rotate(360deg)}}
+.disc__sheen{
+  position:absolute;inset:0;border-radius:50%;pointer-events:none;
+  background:
+    conic-gradient(from 210deg,
+      rgba(255,255,255,0) 0deg,
+      rgba(255,255,255,.085) 58deg,
+      rgba(255,255,255,0) 116deg,
+      rgba(255,255,255,.05) 196deg,
+      rgba(255,255,255,0) 254deg,
+      rgba(255,255,255,.07) 316deg,
+      rgba(255,255,255,0) 360deg),
+    radial-gradient(circle at 34% 26%,rgba(255,255,255,.05),transparent 52%);
+  animation:spin 9s linear infinite;
+}
+.label{
+  position:absolute;left:50%;top:50%;width:106px;height:106px;margin:-53px 0 0 -53px;border-radius:50%;
+  background-color:#E6DAC1;background-size:cover;background-position:center;background-repeat:no-repeat;color:#241E16;
+  box-shadow:inset 0 0 0 1px rgba(0,0,0,.22),inset 0 0 12px rgba(0,0,0,.34),0 2px 6px rgba(0,0,0,.5);
+  overflow:hidden;
+}
+.label::after{
+  content:"";position:absolute;inset:0;border-radius:50%;pointer-events:none;opacity:.26;mix-blend-mode:overlay;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='90' height='90'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='90' height='90' filter='url(%23n)' opacity='.5'/%3E%3C/svg%3E");
+  background-size:90px 90px;
+}
+.label::before{
+  content:"";position:absolute;inset:5px;border-radius:50%;pointer-events:none;
+  border:1px solid rgba(255,255,255,.20);
+  box-shadow:inset 0 0 0 1px rgba(0,0,0,.10);
+}
+.label[data-art="a"]{background-image:url("https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/CWvqbCphWoyFdCxg7zwcVM5Anjx")}
+.label[data-art="b"]{background-image:url("https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/Qd6KbQPNEo75vExYJ2mclYbmnce")}
+.label[data-art="c"]{background-image:url("https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/UjVUbRABJo8VfTxN8LrcmBrVned")}
+.label[data-art="d"]{background-image:url("https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/Q9b1bMi2CoEIt0xJLZpctU8vnWc")}
+.label[data-art="e"]{background-image:url("https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/BMsQbWywGoQjrpxcyvwcZDxtn2b")}
+.disc{cursor:pointer}
+.disc__state{position:absolute;inset:0;border-radius:50%;display:none;place-items:center;z-index:4;
+  pointer-events:none;background:rgba(6,5,4,.62);color:#EBE1CC}
+.view--player.paused .disc__state{display:grid}
+.disc__state svg{filter:drop-shadow(0 3px 14px rgba(0,0,0,.6))}
+.spindle{
+  position:absolute;left:50%;top:50%;width:7px;height:7px;margin:-3.5px 0 0 -3.5px;border-radius:50%;
+  background:#0A0908;box-shadow:inset 0 0 0 1px rgba(255,255,255,.16),0 0 6px rgba(0,0,0,.8);
+}
+
+/* 唱臂 */
+.arm{
+  position:absolute;left:404px;top:6px;width:2px;height:152px;z-index:6;
+  transform-origin:50% 0;transform:rotate(var(--a,16deg));transition:transform .8s linear;
+  background:linear-gradient(90deg,#4B4238,#B6A88E 45%,#5A5044);
+  border-radius:2px;box-shadow:0 2px 6px rgba(0,0,0,.6);
+}
+.arm__pivot{
+  position:absolute;left:-11px;top:-11px;width:24px;height:24px;border-radius:50%;
+  background:radial-gradient(circle at 36% 30%,#6D6252,#241E18 72%);
+  box-shadow:inset 0 1px 2px rgba(255,255,255,.25),0 3px 8px rgba(0,0,0,.6);
+  border:1px solid rgba(0,0,0,.5);
+}
+.arm__head{
+  position:absolute;left:-7px;top:144px;width:16px;height:24px;border-radius:2px;
+  background:linear-gradient(160deg,#C9B99B,#6A5F4E 70%,#3A332A);
+  box-shadow:0 3px 8px rgba(0,0,0,.6),inset 0 0 0 1px rgba(0,0,0,.35);
+}
+.arm__head::after{
+  content:"";position:absolute;left:50%;bottom:-3px;width:1px;height:5px;background:var(--paper);
+  transform:translateX(-50%);box-shadow:0 0 6px rgba(var(--paper-rgb),.6);
+}
+
+/* 进度 */
+.seg-bar{
+  position:absolute;left:26px;right:26px;top:356px;height:1px;display:flex;gap:0;z-index:5;cursor:pointer;
+}
+.seg-bar::before{content:"";position:absolute;left:0;right:0;top:-4px;height:9px}
+.seg-bar i{flex:1;background:rgba(var(--paper-rgb),.14);transition:background .2s}
+.seg-bar i.on{background:rgba(var(--paper-rgb),.82)}
+.seg-bar::after{
+  content:"";position:absolute;left:calc(var(--p,0) * 100%);top:-3px;width:7px;height:7px;border-radius:50%;
+  background:var(--paper);transform:translateX(-3.5px);
+  box-shadow:0 0 10px rgba(var(--paper-rgb),.55),0 0 0 1px rgba(0,0,0,.4);
+}
+.times{
+  position:absolute;left:26px;right:26px;top:364px;display:flex;justify-content:space-between;
+  font-family:var(--mono);font-size:8px;letter-spacing:.14em;color:var(--ink3);z-index:4;
+}
+.times b{color:var(--ink2);font-weight:400}
+
+.ctrl{
+  position:absolute;left:26px;right:26px;top:372px;height:50px;
+  display:flex;align-items:center;justify-content:space-between;z-index:5;
+}
+.cbtn{
+  width:46px;height:46px;border-radius:50%;display:grid;place-items:center;cursor:pointer;
+  border:1px solid rgba(var(--paper-rgb),.22);background:rgba(var(--paper-rgb),.02);color:#CFC3AC;transition:.18s;
+}
+.cbtn:hover{border-color:rgba(var(--paper-rgb),.55);color:var(--paper);background:rgba(var(--paper-rgb),.06)}
+.cbtn:active{transform:scale(.94)}
+.cbtn--play{
+  width:52px;height:52px;background:var(--paper);border-color:var(--paper);color:#15120E;
+  box-shadow:0 6px 18px rgba(0,0,0,.55),inset 0 -2px 0 rgba(0,0,0,.12);
+}
+.cbtn--play:hover{background:#F4EBD9;border-color:#F4EBD9;color:#15120E}
+.cbtn--sm{width:36px;height:36px;border-color:rgba(var(--paper-rgb),.14);color:var(--ink3)}
+.cbtn.on{color:var(--rust);border-color:rgba(var(--rust-rgb),.45)}
+
+.tech{
+  position:absolute;left:26px;right:26px;top:428px;display:flex;justify-content:space-between;
+  font-family:var(--mono);font-size:6.5px;letter-spacing:.18em;color:var(--ink4);text-transform:uppercase;z-index:4;
+}
+.tech b{color:var(--ink3);font-weight:400}
+.hint{
+  position:absolute;left:0;right:0;bottom:2px;text-align:center;z-index:5;cursor:pointer;
+  font-family:var(--mono);font-size:6px;letter-spacing:.22em;color:var(--ink3);
+}
+.hint::before{content:"↑";display:inline-block;margin-right:6px;color:var(--ink2)}
+
+.edge{position:absolute;z-index:20;cursor:pointer}
+.edge--top{top:0;left:50%;transform:translateX(-50%);width:170px;height:11px}
+.edge--left{left:0;top:50%;transform:translateY(-50%);width:14px;height:110px}
+.edge--left::after{
+  content:"";position:absolute;top:50%;left:4px;transform:translateY(-50%);
+  width:1px;height:26px;background:rgba(var(--paper-rgb),.22);
+}
+
+/* ===== 控制中心 ===== */
+.view--control .bar{border-bottom:0}
+.view--control::before{content:"";position:absolute;top:0;left:0;right:0;height:3px;background:linear-gradient(90deg,transparent,rgba(var(--rust-rgb),.55),transparent)}
+.cl-time{
+  position:absolute;top:30px;left:24px;font-family:var(--disp);font-size:44px;font-weight:400;
+  line-height:1;letter-spacing:.01em;color:#F2EADA;
+}
+.cl-date{position:absolute;top:82px;left:24px;font-family:var(--mono);font-size:7.5px;letter-spacing:.22em;color:var(--ink3)}
+.cl-tag{position:absolute;top:34px;right:24px;text-align:right}
+.cl-tag .v{font-family:var(--disp);font-size:26px;line-height:1;color:var(--paper)}
+.cl-tag .v em{font-style:normal;font-size:11px;color:var(--ink3);margin-left:1px}
+.cl-tag .k{margin-top:4px;font-family:var(--mono);font-size:6px;letter-spacing:.18em;color:var(--ink4)}
+.cl-tag .k span{color:var(--ink2)}
+
+.stats{position:absolute;top:106px;left:24px;right:24px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:0}
+.stat{padding:9px 10px 10px;border-left:1px solid var(--line2);position:relative}
+.stat:first-child{border-left:0;padding-left:0}
+.stat .k{font-family:var(--mono);font-size:6px;letter-spacing:.2em;color:var(--ink3);text-transform:uppercase}
+.stat .v{
+  margin-top:5px;font-family:var(--serif);font-size:13px;font-weight:500;color:var(--ink2);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.stat.on .v{color:var(--paper)}
+.stat.on::before{content:"";position:absolute;top:11px;left:0;width:4px;height:4px;border-radius:50%;background:var(--rust)}
+.stat.on:first-child::before{left:0;top:13px}
+.stat.on .k{color:var(--ink3)}
+
+.bars{position:absolute;top:172px;left:24px;right:24px}
+.bar-row{margin-bottom:16px}
+.bar-row .hd{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:7px}
+.bar-row .hd .k{font-family:var(--mono);font-size:6.5px;letter-spacing:.24em;color:var(--ink3);text-transform:uppercase}
+.bar-row .hd .v{font-family:var(--disp);font-size:15px;color:var(--paper)}
+.bar-row .track{display:flex;gap:2px;height:10px;cursor:ew-resize}
+.bar-row .track i{flex:1;background:rgba(var(--paper-rgb),.10)}
+.bar-row .track i.on{background:rgba(var(--paper-rgb),.82)}
+.bar-row.lum .track{height:6px;margin-top:2px}
+.bar-row.lum .track i{border-radius:3px;background:rgba(var(--paper-rgb),.07)}
+.bar-row.lum .track i.on{background:rgba(var(--paper-rgb),.55)}
+
+.quick{position:absolute;top:286px;left:24px;right:24px;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.qbtn{
+  height:46px;border:1px solid var(--line2);border-radius:24px;background:rgba(var(--paper-rgb),.02);cursor:pointer;
+  color:var(--ink2);display:flex;align-items:center;gap:9px;padding:0 14px;transition:.18s;text-align:left;
+}
+.qbtn:hover{border-color:rgba(var(--paper-rgb),.35);background:rgba(var(--paper-rgb),.05);color:var(--paper)}
+.qbtn .ic{flex:none;display:grid;place-items:center;color:var(--ink2)}
+.qbtn .l{font-family:var(--serif);font-size:11.5px;white-space:nowrap}
+.qbtn .n{margin-left:auto;font-family:var(--mono);font-size:5.5px;color:var(--ink3);letter-spacing:.1em}
+
+/* ===== 曲库（纸质索引） ===== */
+.view--library{
+  background:
+    linear-gradient(180deg,#EDE3CE 0%,#E4D8BE 100%);
+  color:#241E16;border-right:1px solid rgba(0,0,0,.3);
+  box-shadow:22px 0 50px rgba(0,0,0,.55);
+}
+.view--library::after{
+  content:"";position:absolute;inset:0;pointer-events:none;opacity:.5;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='p'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='2'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23p)' opacity='.35'/%3E%3C/svg%3E");
+  mix-blend-mode:multiply;
+}
+.view--library .bar{color:rgba(36,30,22,.5);border-bottom-color:rgba(36,30,22,.18)}
+.view--library .bar b{color:var(--rust)}
+.view--library .bar__r{color:#241E16}
+.lib-tabs{position:absolute;top:40px;left:22px;right:22px;display:flex;gap:5px;z-index:4}
+.lib-tabs button{
+  flex:1;height:42px;border:1px solid rgba(36,30,22,.22);border-radius:2px;background:none;cursor:pointer;
+  color:rgba(36,30,22,.6);display:flex;flex-direction:column;justify-content:center;align-items:flex-start;
+  padding:0 10px;transition:.18s;
+}
+.lib-tabs button .n{font-family:var(--mono);font-size:5.5px;letter-spacing:.16em;color:rgba(36,30,22,.4)}
+.lib-tabs button .t{font-family:var(--serif);font-size:11.5px;margin-top:2px}
+.lib-tabs button.on{background:#241E16;border-color:#241E16;color:#F0E7D5}
+.lib-tabs button.on .n{color:rgba(240,231,213,.55)}
+.lib-path{
+  position:absolute;top:92px;left:22px;right:22px;display:flex;justify-content:space-between;
+  font-family:var(--mono);font-size:6.5px;letter-spacing:.18em;color:rgba(36,30,22,.45);text-transform:uppercase;z-index:4;
+}
+.lib-path b{color:#241E16;font-weight:400}
+.lib-list{
+  position:absolute;top:108px;left:0;right:0;bottom:38px;overflow-y:auto;scrollbar-width:none;
+  touch-action:pan-y;z-index:4;
+}
+.lib-list::-webkit-scrollbar{display:none}
+.lrow{
+  display:flex;align-items:center;gap:10px;height:50px;padding:0 22px;
+  border-bottom:1px solid rgba(36,30,22,.12);cursor:pointer;transition:background .16s,color .16s;
+}
+.lrow .idx{font-family:var(--mono);font-size:6.5px;letter-spacing:.1em;color:rgba(36,30,22,.4);width:16px;flex:none}
+.lrow .main{flex:1;min-width:0}
+.lrow .main .t{
+  font-family:var(--serif);font-size:12.5px;font-weight:500;color:#241E16;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.lrow .main .s{
+  margin-top:2px;font-family:var(--mono);font-size:6px;letter-spacing:.12em;color:rgba(36,30,22,.42);
+  text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.lrow .d{font-family:var(--mono);font-size:7px;color:rgba(36,30,22,.58);flex:none}
+.lrow:hover{background:rgba(36,30,22,.06)}
+.lrow.on{background:#241E16;color:#F0E7D5}
+.lrow.on .main .t,.lrow.on .d{color:#F0E7D5}
+.lrow.on .main .s,.lrow.on .idx{color:rgba(240,231,213,.55)}
+.lib-foot{
+  position:absolute;bottom:0;left:0;right:0;height:38px;display:flex;align-items:center;justify-content:center;
+  font-family:var(--mono);font-size:6px;letter-spacing:.24em;color:rgba(36,30,22,.4);
+  border-top:1px solid rgba(36,30,22,.12);background:rgba(228,216,190,.9);z-index:5;
+}
+
+/* ===== 歌词 ===== */
+.lyr-window{
+  position:absolute;top:42px;left:0;right:0;bottom:54px;overflow:hidden;z-index:3;
+  mask-image:linear-gradient(180deg,transparent 0%,#000 16%,#000 84%,transparent 100%);
+  -webkit-mask-image:linear-gradient(180deg,transparent 0%,#000 16%,#000 84%,transparent 100%);
+}
+.lyr-inner{position:absolute;left:0;right:0;top:0;transition:transform .6s cubic-bezier(.22,.72,.2,1)}
+.lyr-line{
+  height:44px;display:flex;align-items:center;gap:9px;padding:0 24px;opacity:.26;
+  transition:opacity .45s ease,transform .45s ease;transform:translateX(-2px);
+}
+.lyr-line .brk{
+  width:4px;height:4px;border-radius:50%;background:var(--rust);opacity:0;flex:none;transition:opacity .4s;
+}
+.lyr-line .tx{
+  font-family:var(--serif);font-size:15px;font-weight:400;letter-spacing:.02em;color:#CDBFA6;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.lyr-line.cur{opacity:1;transform:none}
+.lyr-line.cur .brk{opacity:1}
+.lyr-line.cur .tx{font-size:20px;font-weight:600;color:#F4ECDB;text-shadow:0 0 22px rgba(var(--paper-rgb),.18)}
+.lyr-line.near{opacity:.5}
+.lyr-rail{position:absolute;right:3px;top:42px;bottom:54px;width:1px;background:rgba(var(--paper-rgb),.10);z-index:4}
+.lyr-rail i{
+  position:absolute;left:0;top:0;width:1px;height:10%;background:var(--paper);
+  box-shadow:0 0 10px rgba(var(--paper-rgb),.5);transition:height .3s linear;
+}
+.lyr-foot{
+  position:absolute;bottom:0;left:0;right:0;height:52px;display:flex;align-items:center;justify-content:space-between;
+  padding:0 24px;font-family:var(--mono);font-size:6.5px;letter-spacing:.2em;color:var(--ink3);z-index:4;
+}
+.lyr-foot .t{color:var(--ink2)}
+
+/* ===== 设置 ===== */
+.set-head{position:absolute;top:12px;left:24px;right:24px;display:flex;align-items:flex-end;justify-content:space-between;z-index:5}
+.set-head h2{font-family:var(--serif);font-size:18px;font-weight:600;letter-spacing:.02em;color:#F2EADA}
+.set-head .en{margin-top:3px;font-family:var(--mono);font-size:6px;letter-spacing:.24em;color:var(--ink4);text-transform:uppercase}
+.grid{position:absolute;top:0;bottom:24px;left:22px;right:22px;display:grid;grid-template-columns:repeat(3,1fr);grid-auto-rows:98px;gap:7px;align-content:center;z-index:5}
+.tile{
+  border:1px solid var(--line2);border-radius:3px;background:rgba(var(--paper-rgb),.022);cursor:pointer;
+  display:flex;flex-direction:column;justify-content:center;gap:10px;align-items:flex-start;padding:10px 10px;
+  position:relative;transition:.18s;text-align:left;color:var(--ink3);
+}
+.tile .idx{position:absolute;left:auto;right:10px;top:9px;font-family:var(--mono);font-size:6px;letter-spacing:.16em;color:var(--ink4)}
+.tile .ic{color:#B7AA93;width:26px;height:26px;display:flex;align-items:center;justify-content:flex-start}
+.tile .nm{font-family:var(--serif);font-size:13.5px;color:var(--ink2);line-height:1.25}
+.tile:hover{border-color:rgba(var(--paper-rgb),.4);background:rgba(var(--paper-rgb),.06)}
+.tile:hover .nm{color:var(--paper)}
+.tile--d .ic{color:var(--rust)}
+.tile--d:hover{border-color:rgba(var(--rust-rgb),.5)}
+.set-foot{
+  position:absolute;bottom:16px;left:24px;right:24px;display:flex;justify-content:space-between;
+  font-family:var(--mono);font-size:6px;letter-spacing:.2em;color:var(--ink4);text-transform:uppercase;
+}
+
+/* ===== 子页 ===== */
+.sub-head{position:absolute;top:38px;left:22px;right:22px;display:flex;align-items:center;gap:12px;z-index:5}
+.sub-head h2{font-family:var(--serif);font-size:17px;font-weight:600;color:#F2EADA}
+.sub-head .en{margin-top:3px;font-family:var(--mono);font-size:6px;letter-spacing:.22em;color:var(--ink4);text-transform:uppercase}
+.back{
+  background:none;border:1px solid var(--line2);border-radius:50%;width:30px;height:30px;display:grid;place-items:center;
+  cursor:pointer;color:var(--ink3);transition:.18s;flex:none;
+}
+.back:hover{color:var(--paper);border-color:rgba(var(--paper-rgb),.4)}
+.sub-list{position:absolute;top:92px;left:22px;right:22px;bottom:18px;overflow-y:auto;scrollbar-width:none;z-index:5}
+.sub-list::-webkit-scrollbar{display:none}
+.srow{border-bottom:1px solid rgba(var(--paper-rgb),.07)}
+.srow__h{height:52px;display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer}
+.srow__l{font-family:var(--serif);font-size:13.5px;color:var(--ink2)}
+.srow__v{font-family:var(--mono);font-size:9px;letter-spacing:.06em;color:var(--paper);display:flex;align-items:center;gap:7px}
+.srow__v .car{color:var(--ink4)}
+.srow.danger .srow__l{color:#D2826A}
+.srow.danger .srow__v{color:var(--rust)}
+.srow__opts{display:none;padding:0 0 12px;gap:6px}
+.srow.open .srow__opts{display:flex}
+.sopt{
+  flex:1;border:1px solid var(--line2);border-radius:20px;background:none;height:32px;cursor:pointer;
+  color:var(--ink3);font-family:var(--serif);font-size:10.5px;transition:.18s;white-space:nowrap;
+}
+.sopt:hover{border-color:rgba(var(--paper-rgb),.3);color:var(--ink2)}
+.sopt.on{border-color:var(--paper);background:var(--paper);color:#15120E}
+.switch{width:34px;height:17px;border:1px solid rgba(var(--paper-rgb),.22);border-radius:10px;position:relative;transition:.22s;flex:none}
+.switch i{position:absolute;top:2px;left:2px;width:11px;height:11px;border-radius:50%;background:var(--ink3);transition:.22s}
+.switch.on{border-color:rgba(var(--paper-rgb),.6);background:rgba(var(--paper-rgb),.14)}
+.switch.on i{left:19px;background:var(--paper)}
+.note{padding:14px 0 6px;font-family:var(--serif);font-size:9px;line-height:1.9;color:var(--ink4)}
+
+/* ===== 待机 ===== */
+.clock-face{position:absolute;inset:0;display:grid;place-items:center}
+.cl-cross{
+  position:absolute;inset:0;pointer-events:none;
+  background:
+    linear-gradient(to right,transparent calc(50% - .5px),rgba(var(--paper-rgb),.06) 50%,transparent calc(50% + .5px)),
+    linear-gradient(to bottom,transparent calc(50% - .5px),rgba(var(--paper-rgb),.06) 50%,transparent calc(50% + .5px));
+}
+.ring{position:absolute;border-radius:50%}
+.ring.r1{
+  width:300px;height:300px;
+  background:repeating-radial-gradient(circle at 50% 50%,rgba(255,255,255,.05) 0 .5px,rgba(0,0,0,.35) .5px 3px);
+  box-shadow:inset 0 0 0 1px rgba(var(--paper-rgb),.12),0 12px 30px rgba(0,0,0,.6);
+}
+.ring.r2{width:246px;height:246px;border:1px solid rgba(var(--paper-rgb),.07);animation:spin 70s linear infinite}
+.ring.r3{width:186px;height:186px;background:#E6DAC1;box-shadow:inset 0 0 0 1px rgba(0,0,0,.2)}
+.ring.r1::after,.ring.r2::after{content:"";position:absolute;top:-2px;left:50%;width:4px;height:4px;border-radius:50%;background:var(--rust);transform:translateX(-50%)}
+.ticks{position:absolute;left:50%;top:50%;width:0;height:0}
+.ticks i{position:absolute;left:0;top:0;width:1px;height:4px;background:rgba(var(--paper-rgb),.28);transform-origin:50% 100%}
+.ticks i.b{height:9px;background:rgba(var(--paper-rgb),.55);width:1.5px}
+.clock-mid{text-align:center;z-index:3;color:#241E16}
+.clock-mid .st{font-family:var(--mono);font-size:5.5px;letter-spacing:.32em;color:rgba(36,30,22,.55)}
+.clock-mid .t{font-family:var(--disp);font-size:48px;font-weight:400;line-height:1;margin-top:5px;color:#241E16}
+.clock-mid .d{font-family:var(--mono);font-size:6px;letter-spacing:.2em;margin-top:6px;color:rgba(36,30,22,.5)}
+.cl-data{position:absolute;bottom:54px;font-family:var(--mono);font-size:6.5px;letter-spacing:.18em;color:var(--ink3);text-transform:uppercase}
+.cl-data em{display:block;margin-top:5px;font-style:normal;font-size:6px;color:var(--ink4)}
+.cl-data--l{left:24px}
+.cl-data--r{right:24px;text-align:right}
+.cl-hint{
+  position:absolute;bottom:20px;left:0;right:0;text-align:center;font-family:var(--mono);
+  font-size:6px;letter-spacing:.26em;color:var(--ink4);text-transform:uppercase;
+}
+
+/* ===== HUD / Toast / Dialog ===== */
+.hud{
+  position:absolute;left:0;right:0;top:0;height:30px;z-index:80;display:flex;align-items:center;gap:10px;
+  padding:0 24px;background:#171310;border-bottom:1px solid rgba(var(--paper-rgb),.24);
+  opacity:0;transform:translateY(-100%);transition:.24s ease;pointer-events:none;
+  box-shadow:0 8px 18px rgba(0,0,0,.5);
+}
+.hud.show{opacity:1;transform:none}
+.hud .k{font-family:var(--mono);font-size:6.5px;letter-spacing:.26em;color:var(--ink3)}
+.hud .bar{position:static;height:5px;flex:1;border:0;display:flex;align-items:stretch;gap:2px;padding:0;background:none;margin:0}
+.hud .bar i{flex:1;height:5px;background:rgba(var(--paper-rgb),.12)}
+.hud .bar i.on{background:var(--paper)}
+.hud .v{font-family:var(--disp);font-size:14px;color:var(--paper);width:22px;text-align:right}
+.toast{
+  position:absolute;left:50%;bottom:64px;transform:translate(-50%,8px);z-index:90;
+  padding:9px 16px;border-radius:20px;background:rgba(20,16,12,.96);border:1px solid rgba(var(--paper-rgb),.18);
+  font-family:var(--mono);font-size:7.5px;letter-spacing:.1em;color:var(--ink2);white-space:nowrap;
+  opacity:0;transition:.22s;pointer-events:none;max-width:400px;overflow:hidden;text-overflow:ellipsis;
+}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+.dialog{
+  position:absolute;inset:0;z-index:95;display:grid;place-items:center;padding:34px;
+  background:rgba(4,3,2,.72);opacity:0;pointer-events:none;transition:.24s;
+}
+.dialog.show{opacity:1;pointer-events:auto}
+.dialog__card{
+  width:100%;border-radius:4px;padding:18px 16px 14px;position:relative;
+  background:linear-gradient(180deg,#EDE3CE,#E2D6BC);color:#241E16;
+  box-shadow:0 24px 50px rgba(0,0,0,.7);
+}
+.dialog__card::before{content:"";position:absolute;top:0;left:0;width:26px;height:2px;background:var(--rust)}
+.dialog__k{font-family:var(--mono);font-size:6px;letter-spacing:.26em;color:var(--rust);text-transform:uppercase}
+.dialog__t{margin-top:9px;font-family:var(--serif);font-size:15px;font-weight:600}
+.dialog__b{margin-top:8px;font-family:var(--serif);font-size:10px;line-height:1.85;color:rgba(36,30,22,.72)}
+.dialog__acts{margin-top:16px;display:flex;gap:7px}
+.dialog__acts button{
+  flex:1;height:34px;border-radius:20px;background:none;border:1px solid rgba(36,30,22,.28);
+  color:rgba(36,30,22,.7);font-family:var(--serif);font-size:11px;cursor:pointer;transition:.18s;
+}
+.dialog__acts button.go{background:#241E16;border-color:#241E16;color:#F0E7D5}
+.dialog__acts button:hover{opacity:.85}
+
+/* ===== 说明面板 ===== */
+.panel{padding-top:6px}
+.panel__kicker{font-family:var(--mono);font-size:6.5px;letter-spacing:.32em;color:var(--ink4);text-transform:uppercase}
+.panel h2{
+  margin-top:14px;font-family:var(--serif);font-size:30px;font-weight:600;line-height:1.3;letter-spacing:.01em;color:#F2EADA;
+}
+.panel__lede{margin-top:14px;font-family:var(--serif);font-size:12.5px;line-height:2;color:var(--ink2)}
+.panel__legend{display:flex;gap:18px;margin-top:16px;font-family:var(--mono);font-size:6.5px;letter-spacing:.14em;color:var(--ink3);text-transform:uppercase}
+.panel__legend i{display:inline-block;width:5px;height:5px;border-radius:50%;margin-right:6px;vertical-align:1px}
+.dotg{background:var(--paper)}
+.doto{background:var(--rust)}
+.tabs{display:flex;gap:6px;margin-top:22px;border-bottom:1px solid var(--line2);padding-bottom:0}
+.tabs button{
+  background:none;border:0;border-bottom:1px solid transparent;padding:0 2px 10px;cursor:pointer;
+  font-family:var(--mono);font-size:7px;letter-spacing:.16em;color:var(--ink3);text-transform:uppercase;transition:.18s;
+}
+.tabs button.on{color:var(--paper);border-bottom-color:var(--rust)}
+.tabpane{display:none;margin-top:20px}
+.tabpane.on{display:block}
+.maplist{list-style:none;display:flex;flex-direction:column;gap:16px}
+.maplist li{display:flex;gap:12px}
+.maplist .n{font-family:var(--mono);font-size:7px;letter-spacing:.1em;color:var(--rust);padding-top:3px;flex:none}
+.maplist .t{font-family:var(--serif);font-size:12.5px;font-weight:600;color:var(--ink)}
+.maplist .d{margin-top:5px;font-size:10.5px;line-height:1.9;color:var(--ink3)}
+.sw{display:flex;gap:0;border-radius:3px;overflow:hidden;height:44px}
+.sw div{flex:1;display:flex;align-items:flex-end;padding:6px}
+.sw span{font-family:var(--mono);font-size:6px;letter-spacing:.06em;color:rgba(var(--paper-rgb),.9)}
+.type-row{display:flex;align-items:baseline;gap:12px;padding:7px 0;border-bottom:1px solid var(--line2)}
+.type-row .s{font-family:var(--mono);font-size:6px;letter-spacing:.14em;color:var(--ink4);width:64px;flex:none}
+.diff{list-style:none;display:flex;flex-direction:column;gap:11px;margin-top:16px}
+.diff li{font-family:var(--serif);font-size:10.5px;line-height:1.95;color:var(--ink3);padding-left:12px;position:relative}
+.diff li::before{content:"";position:absolute;left:0;top:8px;width:4px;height:4px;border-radius:50%;background:rgba(var(--paper-rgb),.3)}
+.diff b{color:var(--ink2);font-weight:600}
+.keys{display:flex;flex-wrap:wrap;gap:6px;margin-top:18px}
+.keys span{
+  font-family:var(--mono);font-size:6px;letter-spacing:.1em;color:var(--ink3);
+  border:1px solid var(--line2);border-radius:10px;padding:3px 8px;
+}
+
+@media (max-width:1120px){
+  body{padding:20px 14px 32px;align-items:flex-start}
+  .stage{grid-template-columns:minmax(0,1fr);gap:26px;justify-items:center;max-width:640px}
+  .panel{width:100%;max-width:520px}
+}
+@media (max-width:620px){
+  .device{zoom:.78}
+  .panel h2{font-size:24px}
+  .stage{gap:18px}
+}
+
+/* ===== 本轮文案与结构修改 ===== */
+.ctrl{justify-content:center;gap:46px}
+
+.qbtn{position:relative;justify-content:flex-start;text-align:left;padding:0 12px 0 32px;gap:10px}
+.qbtn .ic{flex:none;width:22px;height:22px;display:flex;align-items:center;justify-content:flex-start}
+.qbtn .ic svg{width:20px;height:20px}
+.qbtn .n{position:absolute;left:8px;top:50%;transform:translateY(-50%);margin:0}
+.srow--go{background:rgba(var(--rust-rgb),.10)}
+.srow--go .srow__l{font-weight:600;color:#EBE1CC}
+.srow--go .car{color:#C4553A}
+.view--lyrics .bar{position:relative;z-index:3}
+.lyr-bg{position:absolute;inset:-10%;z-index:0;filter:blur(46px) saturate(1.15);transform:scale(1.25);pointer-events:none;opacity:.95}
+.lyr-bg::after{content:"";position:absolute;inset:0;background:rgba(9,7,5,.66)}
+.lbg-a{background:radial-gradient(90% 80% at 30% 20%,#2E6E60,#0E2C28 55%,#1A1206)}
+.lbg-b{background:radial-gradient(90% 80% at 65% 25%,#3A8A72,#0B2622 58%,#3A1E08)}
+.lbg-c{background:radial-gradient(90% 80% at 40% 30%,#2A5E78,#122E38 55%,#241A06)}
+.lbg-d{background:radial-gradient(90% 80% at 55% 25%,#6A4318,#12241E 60%,#0B1A18)}
+.lbg-e{background:radial-gradient(90% 80% at 45% 30%,#2C4A3E,#101A16 58%,#142420)}
+.lyr-window{bottom:0 !important;z-index:2}
+.lyr-rail{bottom:0 !important}
+.lyr-line{justify-content:center;text-align:center;transform-origin:center center}
+.lyr-line .brk{display:none}
+.lyr-line .tx{white-space:normal;text-align:center}
+
+
+/* ===== 本轮：曲库索引轨 ===== */
+.lib-idx{position:absolute;right:1px;top:104px;bottom:44px;width:32px;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:1px;z-index:7;touch-action:none}
+.lib-idx b{font-family:var(--mono);font-size:8px;line-height:1;padding:3.5px 0;letter-spacing:0;
+  color:rgba(36,30,22,.42);cursor:pointer;transition:color .15s ease,transform .15s ease;user-select:none}
+.lib-idx b:hover{transform:scale(1.25)}
+.lib-idx b.on{color:var(--rust)}
+.lib-list{right:68px !important}
+.view--library .bar{justify-content:flex-end}
+
+.lib-idx b{font-size:9px;letter-spacing:.02em;color:rgba(36,30,22,.34);font-weight:500}
+.lib-idx b.on{color:var(--rust);font-weight:700}
+.lib-idx{right:2px}
+
+/* ===== 曲库：全屏抽屉 + 滚动条 + 索引轨 ===== */
+.lib-idx{right:4px;width:34px}
+.lib-sb{position:absolute;right:52px;top:108px;bottom:38px;width:14px;z-index:8;
+  border-radius:7px;background:rgba(36,30,22,.06);touch-action:none;cursor:pointer;transition:background .2s ease}
+.lib-sb.off{opacity:0}
+.lib-sb::before{content:'';position:absolute;left:-6px;top:0;bottom:0;width:6px}
+.lib-sb i{position:absolute;left:2px;right:2px;top:0;height:40px;border-radius:5px;
+  background:rgba(36,30,22,.26);transition:background .15s ease}
+.lib-sb:active i,.lib-sb i:hover{background:var(--rust)}
+
+/* ===== 本轮：播放页 / 歌词 / 九宫格 / 主题 ===== */
+.tech{top:334px;left:auto;right:26px;justify-content:flex-end;letter-spacing:.24em}
+.tech b{color:var(--ink2)}
+.view--lyrics .bar{justify-content:center}
+.lyr-head{font-family:var(--mono);font-size:7px;letter-spacing:.16em;color:var(--ink2);text-transform:none}
+.bars{top:164px}
+.bar-row{margin-bottom:9px}
+.bar-row .hd{margin-bottom:5px}
+.quick{top:272px;bottom:16px;grid-template-columns:repeat(2,1fr);grid-auto-rows:1fr;gap:8px}
+.qbtn{height:auto;border-radius:26px;padding:0 14px 0 40px;gap:9px}
+.qbtn .l{font-size:14px;text-align:center;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.qbtn .ic svg{width:20px;height:20px}
+.qbtn .n{left:8px;font-size:6.5px;letter-spacing:.04em}
+.srow__v .cyc{color:var(--rust);font-size:10px}
+.view--theme{transform:translateY(12px)}
+.thm-list{position:absolute;top:104px;left:22px;right:22px;display:flex;flex-direction:column;gap:9px;z-index:5}
+.thm{display:flex;align-items:center;gap:12px;height:56px;border:1px solid var(--line2);border-radius:3px;
+  background:rgba(var(--paper-rgb),.022);padding:0 13px;cursor:pointer;transition:.18s;text-align:left;width:100%}
+.thm:hover{border-color:rgba(var(--paper-rgb),.4);background:rgba(var(--paper-rgb),.06)}
+.thm.on{border-color:rgba(var(--paper-rgb),.6)}
+.thm__sw{width:26px;height:26px;border-radius:50%;flex:none;box-shadow:inset 0 0 0 1px rgba(0,0,0,.3)}
+.thm__n{font-family:var(--serif);font-size:13px;color:var(--ink2);flex:1}
+.thm.on .thm__n{color:var(--paper)}
+.thm__k{font-family:var(--mono);font-size:6px;letter-spacing:.16em;color:var(--ink4)}
+.thm__ck{font-family:var(--mono);font-size:9px;color:var(--rust);width:12px;text-align:center;flex:none}
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="stage__left">
+    <div class="device">
+      <span class="device__screw s1"></span><span class="device__screw s2"></span>
+      <span class="device__screw s3"></span><span class="device__screw s4"></span>
+      <div class="device__btn device__btn--top" id="btnTop" title="上键：音量 +"></div>
+      <div class="device__btn device__btn--bottom" id="btnBottom" title="下键：音量 −"></div>
+
+      <div class="screen" id="screen">
+
+        <!-- ===== 播放仪 ===== -->
+        <section class="view view--player is-active" id="v-player">
+          <header class="bar">
+            <span><b>●</b> 正在播放</span>
+            <span class="bar__r"><span class="bat"><i id="batFill" style="width:78%"></i></span><span id="batPct">78</span></span>
+          </header>
+
+          <div class="p-head">
+            <div class="row1"><span class="mark"></span><h1 class="p-title" id="pTitle">风穿过空调外机</h1></div>
+            <p class="p-sub" id="pSub">林澈 · 夏末手记</p>
+          </div>
+          <div class="p-tags">
+            <span id="tagFmt">FLAC</span>
+            <span>96.0kHz</span>
+            <span class="o" id="tagBit">24bit</span>
+          </div>
+
+          <div class="deck">
+            <div class="disc" id="disc">
+              <div class="label" id="coverArt" data-art="a"></div>
+              <div class="spindle"></div>
+              <div class="disc__sheen"></div>
+              <div class="disc__state" id="discState"></div>
+            </div>
+            <div class="arm" id="arm">
+              <span class="arm__pivot"></span>
+              <span class="arm__head"></span>
+            </div>
+          </div>
+
+          <div class="seg-bar" id="segBar"></div>
+          <div class="times"><span><b id="tCur">0:00</b></span><span id="tTot">-5:02</span></div>
+
+          <div class="ctrl">
+            <button class="cbtn" id="btnPrev" aria-label="上一曲"></button>
+            <button class="cbtn cbtn--play" id="btnPlay" aria-label="播放 / 暂停"></button>
+            <button class="cbtn" id="btnNext" aria-label="下一曲"></button>
+          </div>
+
+          <div class="tech"><span>VOL <b id="techVol">42</b></span></div>
+          <div class="edge edge--top" id="edgeTop"></div>
+          <div class="edge edge--left" id="edgeLeft"></div>
+        </section>
+
+        <!-- ===== 控制中心 ===== -->
+        <section class="view view--control" id="v-control">
+          <header class="bar"><span><b>■</b> 控制中心</span><span class="bar__r"></span></header>
+          <div class="cl-time" id="ctlTime">21:04</div>
+          <div class="cl-date" id="ctlDate">12 月 21 日 · 周一</div>
+          <div class="cl-tag">
+            <div class="v" id="ctlBat">78<em>%</em></div>
+          </div>
+
+          <div class="stats">
+            <div class="stat on" id="statBt"><div class="k">蓝牙</div><div class="v" id="stBt">XM5</div></div>
+            <div class="stat" id="statOut"><div class="k">播放模式</div><div class="v" id="stOut">EAR 1.0V</div></div>
+            <div class="stat" id="statFx"><div class="k">音效</div><div class="v" id="stFx">人声</div></div>
+          </div>
+
+          <div class="bars">
+            <div class="bar-row" data-bar="vol">
+              <div class="hd"><span class="k">音量</span><span class="v" id="volVal">42</span></div>
+              <div class="track" id="volBar"></div>
+            </div>
+            <div class="bar-row lum" data-bar="lum">
+              <div class="hd"><span class="k">亮度</span><span class="v" id="lumVal">78</span></div>
+              <div class="track" id="lumBar"></div>
+            </div>
+          </div>
+
+          <div class="quick">
+            <button class="qbtn" id="qSet"><span class="n">01</span><span class="ic" id="icSet"></span><span class="l">设置</span></button>
+            <button class="qbtn" id="qSleep"><span class="n">02</span><span class="ic" id="icSleep"></span><span class="l">睡眠 关</span></button>
+            <button class="qbtn" id="qOut"><span class="n">03</span><span class="ic" id="icOut"></span><span class="l">输出 耳机</span></button>
+            <button class="qbtn" id="qClock"><span class="n">04</span><span class="ic" id="icClock"></span><span class="l">时钟</span></button>
+          </div>
+
+        </section>
+
+        <!-- ===== 曲库抽屉 ===== -->
+        <div class="scrim" id="scrim"></div>
+        <section class="view view--library" id="v-library">
+          <header class="bar">
+            <span id="libCount">07 DIR</span>
+          </header>
+          <div class="lib-tabs" id="libTabs">
+            <button class="on"><span class="n">01</span><span class="t">文件夹</span></button>
+            <button><span class="n">02</span><span class="t">歌曲</span></button>
+            <button><span class="n">03</span><span class="t">歌单</span></button>
+          </div>
+          <div class="lib-path"><span>TF <b>/ MUSIC</b></span><span id="libPathCount">248 FILES</span></div>
+          <div class="lib-list" id="libList"></div>
+          <div class="lib-foot">左滑收起</div>
+            <div class="lib-sb" id="libSb"><i id="libSbThumb"></i></div>
+            <div class="lib-idx" id="libIdx"></div>
+        </section>
+
+        <!-- ===== 全屏歌词 ===== -->
+        <section class="view view--lyrics" id="v-lyrics">
+          <div class="lyr-bg" id="lyrBg"></div>
+          <header class="bar"><span class="lyr-head" id="lyrHead">风穿过空调外机 - 林澈</span></header>
+          <div class="lyr-window"><div class="lyr-inner" id="lyrInner"></div></div>
+          <div class="lyr-rail"><i id="lyrRail"></i></div>
+        </section>
+
+        <!-- ===== 设置 ===== -->
+        <section class="view view--settings" id="v-settings">
+          <div class="set-head">
+            <div><h2>系统设置</h2><div class="en">SYSTEM MODULES</div></div>
+            <button class="back" id="setBack" aria-label="返回"></button>
+          </div>
+          <div class="grid" id="setGrid"></div>
+        </section>
+
+        <!-- ===== 子页 ===== -->
+        <section class="view view--sub" id="v-sub">
+          <header class="bar">
+            <span><b>●</b> <span id="subBar">AUDIO</span></span>
+            <span>MODULE</span>
+          </header>
+          <div class="sub-head">
+            <button class="back" id="subBack" aria-label="返回"></button>
+            <div><h2 id="subTitle">音频输出</h2><div class="en" id="subEn">AUDIO OUTPUT</div></div>
+          </div>
+          <div class="sub-list" id="subList"></div>
+        </section>
+
+        <!-- ===== 主题切换 ===== -->
+        <section class="view view--theme" id="v-theme">
+          <header class="bar"><span><b>●</b> 主题</span><span>THEME</span></header>
+          <div class="set-head" style="top:38px">
+            <div><h2>主题切换</h2><div class="en">THEME PALETTE</div></div>
+            <button class="back" id="themeBack" aria-label="返回"></button>
+          </div>
+          <div class="thm-list" id="themeList"></div>
+        </section>
+
+        <!-- ===== 待机表盘 ===== -->
+        <section class="view view--clock" id="v-clock">
+          <header class="bar">
+            <span><b>●</b> STANDBY</span>
+            <span>MODE 01</span>
+            <span class="bar__r">78%</span>
+          </header>
+          <div class="clock-face">
+            <div class="cl-cross"></div>
+            <div class="ring r1"></div><div class="ring r2"></div><div class="ring r3"></div>
+            <div class="ticks" id="clkTicks"></div>
+            <div class="clock-mid">
+              <div class="st">STANDBY · 01</div>
+              <div class="t" id="clkTime">21:04</div>
+              <div class="d" id="clkDate">2026 · 12 · 21</div>
+            </div>
+            <div class="cl-data cl-data--l">VOL 42<em>GAIN 1.0V</em></div>
+            <div class="cl-data cl-data--r">BAT 78%<em>96.0kHz</em></div>
+            <div class="cl-hint">SWIPE DOWN / TAP TO EXIT</div>
+          </div>
+        </section>
+
+        <div class="hud" id="hud"><span class="k">VOL</span><div class="bar" id="hudBar"></div><span class="v" id="hudV">42</span></div>
+        <div class="toast" id="toast"></div>
+        <div class="dialog" id="dialog">
+          <div class="dialog__card">
+            <div class="dialog__k" id="dlgK">WARNING</div>
+            <div class="dialog__t" id="dlgT">解除音量限制？</div>
+            <div class="dialog__b" id="dlgB"></div>
+            <div class="dialog__acts"><button id="dlgNo">取消</button><button class="go" id="dlgYes">确认</button></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <p class="device__caption"><b>HARMONIA · VINYL UI</b> · 460 × 460 · 上滑歌词 / 左缘曲库 / 下滑控制</p>
+  </div>
+
+  <aside class="panel">
+    <p class="panel__kicker">HARMONIA PLAYER · UI CONCEPT 3.0 · VINYL</p>
+    <h2>黑胶唱机<br>三向手势版</h2>
+    <p class="panel__lede">把 460×460 的方屏做成一台随身唱机：黑胶盘随播放旋转，唱臂随进度向内摆动，奶油色盘心印着曲名。手势与第二版完全一致——上边下滑控制中心，左缘右滑曲库，下边上滑全屏歌词。</p>
+    <div class="panel__legend">
+      <span><i class="dotg"></i>奶油纸 / 文本</span>
+      <span><i class="doto"></i>锈红 / 唱针</span>
+    </div>
+
+    <div class="tabs" id="panelTabs">
+      <button class="on" data-tab="map">交互地图</button>
+      <button data-tab="spec">视觉规范</button>
+      <button data-tab="diff">与第二版</button>
+    </div>
+
+    <div class="tabpane on" data-pane="map">
+      <ul class="maplist">
+        <li><span class="n">01</span><div><div class="t">主显示 · 唱盘</div><div class="d">258px 黑胶盘用同心纹路画出沟槽，播放时 9 秒一圈，暂停即停。右上唱臂从 −16° 摆到 −33°，针尖挂在 1px 细线进度上；点线任意位置寻轨；点盘心：播放中即暂停，暂停时即继续。左上角常驻「正在播放」，音量读数贴在进度右端上方。</div></div></li>
+        <li><span class="n">02</span><div><div class="t">上边下滑 · 控制中心</div><div class="d">大号衬线时间 + 三块印字状态（蓝牙 / 播放模式 / 音效）、音量与亮度分段刻度、居中排列的入口（第一行 设置 / 睡眠 / 输出，第二行居中 时钟）；四块等大入口放大铺到底部，不再有底部媒体条。上滑或点空白收起。</div></div></li>
+        <li><span class="n">03</span><div><div class="t">左缘右滑 · 曲库抽屉</div><div class="d">整块抽屉铺满整屏，翻成奶油纸底、深墨字，像唱片内袋的曲目单；当前曲目整行反白为深底奶油字。文件夹 / 歌曲 / 歌单三段，最右是拼音首字母索引轨，其左 10px 是可触摸滚动条。</div></div></li>
+        <li><span class="n">04</span><div><div class="t">下边上滑 · 全屏歌词</div><div class="d">顶部居中「歌曲名 - 歌手」，衬线歌词整屏滚动、行距收紧；当前句 20px 加粗，上下按距离衰减。点空白或下滑返回。</div></div></li>
+        <li><span class="n">05</span><div><div class="t">设置 · 九宫格</div><div class="d">圆形返回键 + 九个模块瓦片，二级列表单选做成胶囊按钮，就地展开。</div></div></li>
+        <li><span class="n">06</span><div><div class="t">待机表盘</div><div class="d">把唱盘放大成待机盘：300px 沟槽环 + 186px 奶油盘心，时间用 Playfair 排，指针位置一枚锈红点。</div></div></li>
+      </ul>
+    </div>
+
+    <div class="tabpane" data-pane="spec">
+      <div class="sw">
+        <div style="background:#0D0B09"><span>#0D0B09</span></div>
+        <div style="background:#EBE1CC"><span style="color:#241E16">#EBE1CC</span></div>
+        <div style="background:#C4553A"><span style="color:#F6E7DC">#C4553A</span></div>
+        <div style="background:#403A31"><span>#403A31</span></div>
+        <div style="background:#EDE4D2"><span style="color:#241E16">#EDE4D2</span></div>
+      </div>
+      <div style="margin-top:12px">
+        <div class="type-row"><span class="s">DISPLAY 44</span><span style="font-family:var(--disp);font-size:34px;line-height:1;color:#EDE4D2">21:04</span></div>
+        <div class="type-row"><span class="s">TITLE 21</span><span style="font-family:var(--serif);font-size:20px;font-weight:600">风穿过空调外机</span></div>
+        <div class="type-row"><span class="s">BODY 13</span><span style="font-family:var(--serif);font-size:13px;color:#A99C86">文件夹 / 歌曲 / 歌单</span></div>
+        <div class="type-row"><span class="s">MICRO 7</span><span style="font-family:var(--mono);font-size:7px;letter-spacing:.22em;color:#746A5A">FLAC 96.0K / 24BIT</span></div>
+      </div>
+      <ul class="diff" style="margin-top:14px">
+        <li><b>形态</b>：圆。唱片、盘心、唱臂轴、按钮、胶囊全是圆的，只有屏幕和瓦片保留直角。</li>
+        <li><b>色彩纪律</b>：奶油纸负责文本与结构；锈红只给当前、唱针、告警；其余全在暖黑阶里。</li>
+        <li><b>字形</b>：中文用 Noto Serif SC 撑起纸感，时间与电量用 Playfair Display，参数标签用 IBM Plex Mono。</li>
+        <li><b>动效</b>：唱片 9s/圈匀速；唱臂随进度线性内摆；抽屉与歌词沿用第二版的 340ms 曲线。</li>
+        <li><b>纹理</b>：胶片颗粒 + 沟槽同心纹 + 边缘暗角，模拟 AMOLED 上的哑光纸与黑胶。</li>
+      </ul>
+    </div>
+
+    <div class="tabpane" data-pane="diff">
+      <ul class="diff">
+        <li><b>手势逻辑一字未改</b>：上边下滑=控制中心、左缘右滑=曲库、下边上滑=歌词，阈值、方向锁与返回栈沿用第二版实现。</li>
+        <li><b>主显示从「封面 + 括标」换成「唱片 + 唱臂」</b>：信息载体由封面图变成盘心印刷，旋转与摆臂成为播放状态的唯一指示。</li>
+        <li><b>进度从 24 段方格改为 1px 连续线 + 针点</b>：寻轨仍可点可拖，但读数更像唱针走纹。</li>
+        <li><b>曲库从深色反白改为奶油纸索引</b>：整块抽屉换底，是这一版最强的对比动作。</li>
+        <li><b>配色从青绿终端翻到暖黑 + 纸</b>：去掉扫描线与四角括标，改用发丝线与胶片颗粒。</li>
+        <li><b>三版并存</b>：第一版琥珀仪器、第二版作战终端均未改动，可并排对照。</li>
+      </ul>
+      <div class="keys"><span>↑↓ 音量</span><span>空格 播放</span><span>L 曲库</span><span>C 控制</span><span>Y 歌词</span><span>S 设置</span><span>ESC 返回</span></div>
+    </div>
+  </aside>
+</div>
+<script>
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const ico = (inner, size = 18, w = 1.4) =>
+  `<svg viewBox="0 0 20 20" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="square" stroke-linejoin="miter">${inner}</svg>`;
+
+const ICON = {
+  play: '<path d="M6.5 4.2l9.2 5.8-9.2 5.8z" fill="currentColor" stroke="none"/>',
+  pause: '<path d="M6.8 4.4v11.2M13.2 4.4v11.2" stroke-width="2.6"/>',
+  prev: '<path d="M15.6 4.4v11.2L7 10z" fill="currentColor" stroke="none"/><path d="M4.4 4.4v11.2" stroke-width="1.6"/>',
+  next: '<path d="M4.4 4.4v11.2L13 10z" fill="currentColor" stroke="none"/><path d="M15.6 4.4v11.2" stroke-width="1.6"/>',
+  loop: '<path d="M3.6 8.2h9.6V5.4L17 9.2l-3.8 3.8V10.2H3.6z"/><path d="M16.4 11.8H6.8v2.8L3 10.8l3.8-3.8v2.8" opacity=".55"/>',
+  single: '<path d="M3.6 8.2h9.6V5.4L17 9.2l-3.8 3.8V10.2H3.6z"/><path d="M10 12.4V7.6" stroke-width="1.6"/>',
+  list: '<path d="M3.4 5.2h9M3.4 10h9M3.4 14.8h5.6"/><path d="M15.4 5.2v9.4" opacity=".5"/>',
+  gear: '<circle cx="10" cy="10" r="2.6"/><path d="M10 2.6v2M10 15.4v2M2.6 10h2M15.4 10h2M4.8 4.8l1.4 1.4M13.8 13.8l1.4 1.4M15.2 4.8l-1.4 1.4M6.2 13.8l-1.4 1.4"/>',
+  back: '<path d="M12.4 4.6L7 10l5.4 5.4"/>',
+  sliders: '<path d="M3.4 6.2h13.2M3.4 10h13.2M3.4 13.8h13.2"/><path d="M7.2 4.4v3.6M12.6 8.2v3.6M6.2 12v3.6" stroke-width="2"/>',
+  bt: '<path d="M10 3.4l3.8 3-3.8 3.1V3.4zM10 16.6l3.8-3-3.8-3.1v6.1z"/><path d="M6.4 7.2l7.4 5.6M6.4 12.8l7.4-5.6"/>',
+  eq: '<path d="M5.8 15V7.6M10 15V4.6M14.2 15V9.6" stroke-width="2"/>',
+  clock: '<circle cx="10" cy="10" r="6.4"/><path d="M10 6.4V10l2.4 1.4"/>',
+  power: '<path d="M10 3.4v6"/><path d="M6.4 5.4a6 6 0 1 0 7.2 0"/>',
+  shield: '<path d="M10 3.2l5 1.8v4.1c0 3.2-2.1 5.3-5 6.7-2.9-1.4-5-3.5-5-6.7V5z"/><path d="M8 9.8l1.4 1.4 2.6-2.8"/>',
+  wheel: '<circle cx="10" cy="10" r="6.6"/><path d="M10 3.4v4M10 12.6v4M3.4 10h4M12.6 10h4"/>',
+  info: '<circle cx="10" cy="10" r="6.4"/><path d="M10 9.2v4.2M10 6.6v.2"/>',
+  folder: '<path d="M3.4 6.2h5l1.2 1.6h7v6.6h-13.2z"/>',
+  note: '<path d="M7.8 14.6a1.9 1.9 0 1 1-1.9-1.9c.9 0 1.5.6 1.5 1.5V5.2l6.2-1.1v7.5"/><circle cx="13.6" cy="12.6" r="1.6"/>',
+  list2: '<path d="M4 6h9M4 10h9M4 14h6"/>',
+  moon: '<path d="M13.6 12.6A6 6 0 0 1 7.4 6.4a6 6 0 1 0 6.2 6.2z"/>',
+  exit: '<path d="M4.4 10h9M9.8 5.4L14.4 10l-4.6 4.6"/>',
+  palette: '<circle cx="10" cy="10" r="6.2"/><circle cx="7.8" cy="8.2" r="1.05" fill="currentColor" stroke="none"/><circle cx="12.2" cy="8.2" r="1.05" fill="currentColor" stroke="none"/><circle cx="10" cy="12.4" r="1.05" fill="currentColor" stroke="none"/>',
+};
+
+/* ---------------- 数据 ---------------- */
+const SONGS = [
+  { t: '风穿过空调外机', s: '林澈 · 夏末手记', d: 302, fmt: 'FLAC', kHz: '96.0kHz', bit: '24bit', art: 'a', idx: '04' },
+  { t: '雨落在铁皮屋顶', s: '林澈 · 夏末手记', d: 222, fmt: 'FLAC', kHz: '96.0kHz', bit: '24bit', art: 'e', idx: '01' },
+  { t: '夜航西飞', s: '白鲸电台 · 深海频率', d: 258, fmt: 'FLAC', kHz: '48.0kHz', bit: '24bit', art: 'c', idx: '02' },
+  { t: '第七次日落', s: '陈默 · 缓慢的光', d: 185, fmt: 'MP3', kHz: '44.1kHz', bit: '320kbit', art: 'b', idx: '03' },
+  { t: '凌晨四点的便利店', s: '白鲸电台 · 深海频率', d: 206, fmt: 'AAC', kHz: '44.1kHz', bit: '256kbit', art: 'c', idx: '05' },
+  { t: '环形山', s: '陈默 · 缓慢的光', d: 281, fmt: 'FLAC', kHz: '44.1kHz', bit: '16bit', art: 'd', idx: '06' },
+  { t: '电梯里的海', s: '雾岛 · 垂直距离', d: 178, fmt: 'MP3', kHz: '44.1kHz', bit: '320kbit', art: 'c', idx: '07' },
+  { t: '沙发的凹陷', s: '林澈 · 夏末手记', d: 372, fmt: 'FLAC', kHz: '96.0kHz', bit: '24bit', art: 'e', idx: '08' },
+  { t: '铁轨与蝉', s: '雾岛 · 垂直距离', d: 195, fmt: 'OGG', kHz: '48.0kHz', bit: 'Q8', art: 'b', idx: '09' },
+  { t: '晚风是咸的', s: '白鲸电台 · 深海频率', d: 233, fmt: 'FLAC', kHz: '48.0kHz', bit: '24bit', art: 'c', idx: '10' },
+  { t: '把台灯调到最暗', s: '陈默 · 缓慢的光', d: 268, fmt: 'WAV', kHz: '48.0kHz', bit: '24bit', art: 'd', idx: '11' },
+  { t: '纸飞机落在阳台', s: '雾岛 · 垂直距离', d: 212, fmt: 'MP3', kHz: '44.1kHz', bit: '320kbit', art: 'a', idx: '12' },
+  { t: '关机前的最后一首', s: '林澈 · 夏末手记', d: 326, fmt: 'FLAC', kHz: '96.0kHz', bit: '24bit', art: 'e', idx: '13' },
+  { t: '第一次听清雨声', s: '白鲸电台 · 深海频率', d: 244, fmt: 'FLAC', kHz: '96.0kHz', bit: '24bit', art: 'a', idx: '14' },
+];
+
+const DIRS = [
+  { n: 'Jazz', c: '32 曲', p: 'TF / MUSIC / JAZZ' },
+  { n: 'Ambient', c: '48 曲', p: 'TF / MUSIC / AMBIENT' },
+  { n: '城市民谣', c: '26 曲', p: 'TF / MUSIC / 城市民谣' },
+  { n: '古典 · 室内乐', c: '64 曲', p: 'TF / MUSIC / CLASSICAL' },
+  { n: '试音碟', c: '18 曲', p: 'TF / MUSIC / TEST' },
+  { n: 'Lo-Fi 卧室', c: '21 曲', p: 'TF / MUSIC / LOFI' },
+  { n: '影视原声', c: '39 曲', p: 'TF / MUSIC / OST' },
+];
+
+const LISTS = [
+  { n: '深夜循环.pl', c: '18 曲', p: 'PLAYLIST / 深夜循环' },
+  { n: '通勤 40 分钟.pl', c: '24 曲', p: 'PLAYLIST / 通勤' },
+  { n: '试音 · 大动态.pl', c: '12 曲', p: 'PLAYLIST / 试音' },
+  { n: '雨声与钢琴.pl', c: '31 曲', p: 'PLAYLIST / 雨声' },
+];
+
+const LYRICS = {
+  0: ['风穿过空调外机', '整栋楼都在轻轻共振', '我把窗推开一条缝', '让夏天进来坐一会儿', '楼下有人在收摊', '铁皮推车碾过井盖', '所有声音都很具体', '具体得像不必解释', '我就这样听着', '把一首歌听完', '等风停下来', '再决定要不要睡'],
+  1: ['雨落在铁皮屋顶上', '像有人在数着旧时光', '把音量调小一点', '让世界只剩这一层雨', '我在第二段副歌里', '找到那年夏天的形状', '屋檐下的水线', '把黄昏切成两半', '一半留给路灯', '一半留给还没回来的你', '雨没有停', '歌也没有停'],
+  2: ['向西飞过整片夜', '引擎把月亮磨成了盐', '所有灯火都在退后', '只有你在耳机里向前', '云层下面是没有名字的城市', '云层上面是没写完的信', '我把座椅放倒', '让时间从头顶流过去', '天亮之前', '总会有人先睡着', '而我还醒着', '替这架飞机记得方向'],
+  3: ['第七次日落的时候', '我终于学会了不回头', '光把影子拉得很长', '像一句没说完的话', '楼下便利店的灯', '是这天最后的橙色', '我数着台阶上楼', '每一级都响一下', '日子就是这样', '一格一格地暗下去', '又在明天', '一格一格地亮回来'],
+};
+const LYRIC_FALLBACK = ['— 纯音乐 · 无歌词 —', 'INSTRUMENTAL / NO LYRICS'];
+
+const SUB = {
+  play: { bar: 'PLAYBACK', title: '播放', en: 'PLAYBACK', rows: [
+    { k: 'cycleMode', l: '循环模式', t: 'cycle', o: ['全部循环', '列表循环'] },
+    { k: 'playMode', l: '播放模式', t: 'cycle', o: ['随机播放', '顺序播放', '单曲播放'] },
+    { k: 'sleep', l: '睡眠定时', t: 'radio', o: ['关', '15m', '30m', '45m', '60m', '120m'] },
+  ]},
+  audio: { bar: 'AUDIO', title: '音频输出', en: 'AUDIO OUTPUT', rows: [
+    { k: 'out', l: '输出模式', t: 'cycle', o: ['耳机', '线路', '直通'] },
+    { k: 'gain', l: '耳机增益', t: 'cycle', o: ['0.5V', '1.0V', '1.73V'] },
+    { k: 'filter', l: '过采样滤波', t: 'radio', o: ['F1 · 极快', 'F2 · 缓降', 'F3 · 中', 'F4 · 慢降', 'F5 · 极慢'] },
+    { k: 'limit', l: '解除音量限制', t: 'danger' },
+  ], note: '「直通」与 1.73V 增益仅用于外接音箱或高阻耳机。'},
+  fx: { bar: 'SOUND', title: '音效', en: 'SOUND PRESET', rows: [
+    { k: 'fx', l: '音效预设', t: 'cycle', o: ['原声', '人声', '古典'] },
+    { k: 'fxeq', l: '响度均衡', t: 'toggle' },
+  ], note: '人声预设抬高中频，古典收紧低频瞬态。'},
+  bt: { bar: 'BT', title: '蓝牙', en: 'A2DP SOURCE', rows: [
+    { k: 'bt', l: '蓝牙开关', t: 'toggle' },
+    { k: 'btd', l: '已配对设备', t: 'info', v: 'XM5 / QC45' },
+    { k: 'quiet', l: '安静模式', t: 'toggle' },
+  ], note: '最多保存 5 台设备，各自记忆音量。'},
+  display: { bar: 'DISPLAY', title: '显示', en: 'DISPLAY', rows: [
+    { k: 'screenOff', l: '屏幕超时', t: 'radio', o: ['15 秒', '30 秒', '1 分钟', '2 分钟', '5 分钟', '10 分钟'] },
+    { k: 'lyrOff', l: '歌词显示屏幕超时', t: 'radio', o: ['1 分钟', '5 分钟', '10 分钟'] },
+    { k: 'rotate', l: '屏幕旋转方向', t: 'radio', o: ['不旋转', '90°', '180°', '270°'] },
+  ]},
+  power: { bar: 'POWER', title: '电源管理', en: 'POWER', rows: [
+    { k: 'charging', l: '充电中', t: 'radio', o: ['是', '否'] },
+    { k: 'battV', l: '电池电压', t: 'info', v: '4.02V' },
+    { k: 'protect', l: '电池健康保护', t: 'toggle' },
+  ]},
+  enclave: { bar: 'ENCLAVE', title: '飞地', en: 'SECURE ENCLAVE', rows: [
+    { k: '_enter', l: '进入', t: 'enter' },
+  ], note: '飞地与交互域互斥，进入后播放器停止工作，返回需重启设备。'},
+  about: { bar: 'ABOUT', title: '关于', en: 'ABOUT', rows: [
+    { k: 'v', l: '固件版本', t: 'info', v: '2.0.4.8' },
+    { k: 'dev', l: '设备', t: 'info', v: 'FakePodNano Pro' },
+    { k: 'dac', l: '解码', t: 'info', v: 'CS43131 · 96kHz' },
+    { k: 'st', l: '存储', t: 'info', v: 'TF 128G · 61%' },
+  ]},
+};
+
+const S = {
+  view: 'player', playing: true, idx: 0, pos: 132, vol: 42, lum: 78, bat: 78,
+  libTab: 0, expanded: null, sub: null,
+  opts: { cycleMode: '全部循环', playMode: '顺序播放', theme: '锈红', sleep: '关', out: '耳机', gain: '1.0V',
+    filter: 'F2 · 缓降', limit: false, bt: true, btd: 'XM5 / QC45', quiet: true,
+    fx: '人声', fxeq: false, screenOff: '30 秒', lyrOff: '5 分钟', rotate: '不旋转',
+    charging: '否', battV: '4.02V', protect: true },
+};
+
+const screen = $('#screen');
+const T = s => { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const dur = () => SONGS[S.idx].d;
+const SEG = 24, METER = 26;
+
+/* ---------------- 播放仪 ---------------- */
+function buildPlayer() {
+  $('#segBar').innerHTML = Array.from({ length: SEG }, () => '<i></i>').join('');
+  const mEl = $('#meter');
+  if (mEl) mEl.innerHTML = Array.from({ length: METER }, (_, i) => `<i style="height:${10 + (i % 5) * 4}%"></i>`).join('');
+  $('#hudBar').innerHTML = Array.from({ length: 12 }, () => '<i></i>').join('');
+  $('#btnPrev').innerHTML = ico(ICON.prev, 17);
+  $('#btnNext').innerHTML = ico(ICON.next, 17);
+}
+
+function paintPlayer() {
+  const s = SONGS[S.idx];
+  $('#pTitle').textContent = s.t;
+  const _ps = $('#pSub'); if (_ps) _ps.textContent = s.s.split(' · ')[0];
+  $('#tagFmt').textContent = s.fmt;
+  $('#tagBit').textContent = s.bit;
+  $$('.p-tags span')[1].textContent = s.kHz;
+  $('#coverArt').dataset.art = s.art;
+  $('#disc').style.animationPlayState = S.playing ? 'running' : 'paused';
+  $('#disc').querySelectorAll('.label,.disc__sheen').forEach(el => { el.style.animationPlayState = S.playing ? 'running' : 'paused'; });
+  const _lh = $('#lyrHead'); if (_lh) _lh.textContent = s.t + ' - ' + s.s.split(' · ')[0];
+  const _bg = $('#lyrBg'); if (_bg) _bg.className = 'lyr-bg lbg-' + s.art;
+  const _ds = $('#discState'); if (_ds) _ds.innerHTML = S.playing ? '' : ico(ICON.play, 64, 1.2);
+  $('#v-player').classList.toggle('paused', !S.playing);
+  $('#btnPlay').innerHTML = ico(S.playing ? ICON.pause : ICON.play, 20, 1.2);
+  $('#techVol').textContent = S.vol;
+  paintProgress();
+  buildLyrics();
+}
+
+function paintProgress() {
+  const p = Math.min(1, S.pos / dur());
+  const on = Math.round(p * SEG);
+  $$('#segBar i').forEach((el, i) => el.classList.toggle('on', i < on));
+  const sb = $('#segBar'); if (sb) sb.style.setProperty('--p', p.toFixed(4));
+  const arm = $('#arm'); if (arm) arm.style.setProperty('--a', (16 + p * 18).toFixed(2) + 'deg');
+  $('#tCur').textContent = T(S.pos);
+  $('#tTot').textContent = '-' + T(dur() - S.pos);
+  const _lt = $('#lyrTime'); if (_lt) _lt.textContent = T(S.pos) + ' / ' + T(dur());
+  const rail = $('#lyrRail');
+  if (rail) rail.style.height = Math.round(p * 100) + '%';
+}
+
+function seekAt(clientX) {
+  const r = $('#segBar').getBoundingClientRect();
+  const p = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
+  S.pos = p * dur();
+  paintProgress();
+  paintLyricIndex(true);
+}
+let seeking = false;
+$('#segBar').addEventListener('pointerdown', e => {
+  seeking = true;
+  $('#segBar').setPointerCapture(e.pointerId);
+  seekAt(e.clientX);
+});
+$('#segBar').addEventListener('pointermove', e => { if (seeking) seekAt(e.clientX); });
+$('#segBar').addEventListener('pointerup', () => { seeking = false; });
+$('#segBar').addEventListener('pointercancel', () => { seeking = false; });
+
+/* 频谱 */
+function tickMeter() {
+  const bars = $$('#meter i');
+  bars.forEach((b, i) => {
+    const h = S.playing ? 8 + Math.random() * 92 : 6 + Math.random() * 6;
+    b.style.height = h.toFixed(0) + '%';
+    b.classList.toggle('hot', S.playing && h > 76);
+  });
+}
+setInterval(tickMeter, 120);
+
+/* ---------------- 歌词 ---------------- */
+const LINE_H = 44;
+function lyricLines() { return LYRICS[S.idx] || LYRIC_FALLBACK; }
+function buildLyrics() {
+  const lines = lyricLines();
+  $('#lyrInner').innerHTML = lines.map(l =>
+    `<div class="lyr-line"><span class="brk"></span><span class="tx">${l}</span></div>`).join('');
+  paintLyricIndex(true);
+}
+let lastLyrIdx = -1;
+function lyricIndex() {
+  const lines = lyricLines();
+  const step = dur() / lines.length;
+  return Math.min(lines.length - 1, Math.max(0, Math.floor(S.pos / step)));
+}
+function paintLyricIndex(force) {
+  const lines = lyricLines();
+  const idx = lyricIndex();
+  if (!force && idx === lastLyrIdx) return;
+  lastLyrIdx = idx;
+  const nodes = $$('#lyrInner .lyr-line');
+  nodes.forEach((n, i) => {
+    n.classList.toggle('cur', i === idx);
+    n.classList.toggle('near', Math.abs(i - idx) === 1);
+  });
+  const win = $('.lyr-window');
+  const h = win ? win.clientHeight : 360;
+  $('#lyrInner').style.transform = `translateY(${h / 2 - LINE_H / 2 - idx * LINE_H}px)`;
+  if (lines.length > 1) {
+    const last = nodes[nodes.length - 1];
+    if (last) last.style.paddingBottom = '0px';
+  }
+}
+
+/* ---------------- 曲库 ---------------- */
+
+/* ===== 曲库：拼音 / 首字母索引轨 ===== */
+const PY_INIT = {风:'F',雨:'Y',夜:'Y',第:'D',凌:'L',环:'H',电:'D',沙:'S',铁:'T',晚:'W',把:'B',纸:'Z',关:'G',城:'C',古:'G',试:'S',深:'S',通:'T'};
+function pyInit(name) {
+  const c = (name || '').trim().charAt(0);
+  if (!c) return '#';
+  if (/[A-Za-z]/.test(c)) return c.toUpperCase();
+  if (/[0-9]/.test(c)) return '#';
+  return PY_INIT[c] || '#';
+}
+function libNames(list) {
+  return Array.from(list.children).map(r => {
+    const t = r.querySelector('.t, .row__t');
+    return t ? t.textContent : '';
+  });
+}
+function syncLibIdx(list) {
+  const box = $('#libIdx');
+  if (!box || !box.children.length) return;
+  const rows = Array.from(list.children);
+  let cur = null;
+  rows.forEach(r => { if (r.offsetTop - list.scrollTop <= 10) cur = pyInit(r.querySelector('.t, .row__t').textContent); });
+  if (!cur && rows.length) cur = pyInit(rows[0].querySelector('.t, .row__t').textContent);
+  Array.from(box.children).forEach(x => x.classList.toggle('on', x.dataset.py === cur));
+}
+
+function syncLibSb(list) {
+  const sb = $('#libSb'), th = $('#libSbThumb');
+  if (!sb || !th) return;
+  const max = list.scrollHeight - list.clientHeight;
+  const h = Math.max(26, sb.clientHeight * list.clientHeight / Math.max(1, list.scrollHeight));
+  th.style.height = h + 'px';
+  th.style.top = (max > 0 ? (list.scrollTop / max) * (sb.clientHeight - h) : 0) + 'px';
+  sb.classList.toggle('off', max <= 0);
+}
+function buildLibSb(list) {
+  const sb = $('#libSb'), th = $('#libSbThumb');
+  if (!sb || !th) return;
+  let drag = null;
+  const seek = e => {
+    const r = sb.getBoundingClientRect();
+    const max = list.scrollHeight - list.clientHeight;
+    const h = th.offsetHeight;
+    const y = e.clientY - r.top - (drag ? drag.grab : h / 2);
+    const p = Math.min(1, Math.max(0, y / Math.max(1, r.height - h)));
+    list.scrollTop = p * max;
+  };
+  if (!sb.dataset.bound) {
+    sb.dataset.bound = '1';
+    sb.addEventListener('pointerdown', e => {
+      if (e.target.closest('#libIdx')) return;
+      e.preventDefault();
+      try { sb.setPointerCapture(e.pointerId); } catch (err) {}
+      const tr = th.getBoundingClientRect();
+      drag = {grab: (e.clientY >= tr.top && e.clientY <= tr.bottom) ? e.clientY - tr.top : th.offsetHeight / 2};
+      seek(e);
+    });
+    sb.addEventListener('pointermove', e => { if (drag) seek(e); });
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => sb.addEventListener(ev, () => { drag = null; }));
+    list.addEventListener('scroll', () => syncLibSb(list));
+  }
+  syncLibSb(list);
+}
+
+function buildLibIdx(list) {
+  const box = $('#libIdx');
+  if (!box) return;
+  const set = [];
+  libNames(list).forEach(n => { const k = pyInit(n); if (set.indexOf(k) < 0) set.push(k); });
+  set.sort((a, b) => a === '#' ? 1 : (b === '#' ? -1 : (a < b ? -1 : 1)));
+  box.innerHTML = set.map(k => `<b data-py="${k}">${k}</b>`).join('');
+  Array.from(box.children).forEach(b => {
+    b.addEventListener('click', () => {
+      const t = Array.from(list.children).filter(r => pyInit(r.querySelector('.t, .row__t').textContent) === b.dataset.py)[0];
+      if (t) list.scrollTop = Math.max(0, t.offsetTop - 2);
+      syncLibIdx(list);
+    });
+  });
+  list.onscroll = () => { syncLibIdx(list); syncLibSb(list); };
+  syncLibIdx(list);
+  buildLibSb(list);
+}
+
+function renderLib() {
+  $$('#libTabs button').forEach((b, i) => b.classList.toggle('on', i === S.libTab));
+  const list = $('#libList');
+  let html = '';
+  if (S.libTab === 0) {
+    $('#libCount').textContent = String(DIRS.length).padStart(2, '0') + ' DIR';
+    $('#libPathCount').textContent = '248 FILES';
+    html = DIRS.map((f, i) => `
+      <div class="lrow" data-dir="${i}">
+        <span class="idx">${String(i + 1).padStart(2, '0')}</span>
+        <div class="main"><div class="t">${f.n}</div><div class="s">${f.p}</div></div>
+        <span class="d">${f.c}</span>
+      </div>`).join('');
+  } else if (S.libTab === 1) {
+    $('#libCount').textContent = '14 TRACK';
+    $('#libPathCount').textContent = 'ALL SONGS';
+    html = SONGS.map((s, i) => `
+      <div class="lrow ${i === S.idx ? 'on' : ''}" data-song="${i}">
+        <span class="idx">${s.idx}</span>
+        <div class="main"><div class="t">${s.t}</div><div class="s">${s.s}</div></div>
+        <span class="d">${T(s.d)}</span>
+      </div>`).join('');
+  } else {
+    $('#libCount').textContent = String(LISTS.length).padStart(2, '0') + ' LIST';
+    $('#libPathCount').textContent = 'PLAYLISTS';
+    html = LISTS.map((f, i) => `
+      <div class="lrow" data-dir="${i}">
+        <span class="idx">${String(i + 1).padStart(2, '0')}</span>
+        <div class="main"><div class="t">${f.n}</div><div class="s">${f.p}</div></div>
+        <span class="d">${f.c}</span>
+      </div>`).join('');
+  }
+  list.innerHTML = html;
+  list.scrollTop = 0;
+  buildLibIdx(list);
+  $$('.lrow', list).forEach(row => row.addEventListener('click', () => {
+    if (row.dataset.song != null) {
+      S.idx = +row.dataset.song;
+      S.pos = 0;
+      S.playing = true;
+      paintPlayer();
+      show('player');
+      toast('已切换 · ' + SONGS[S.idx].t);
+    } else {
+      toast('进入 ' + row.querySelector('.s').textContent);
+    }
+  }));
+}
+$$('#libTabs button').forEach((b, i) => b.addEventListener('click', () => { S.libTab = i; renderLib(); }));
+
+let libDrag = null;
+$('#libList').addEventListener('pointerdown', e => {
+  libDrag = { y: e.clientY, top: $('#libList').scrollTop };
+  $('#libList').setPointerCapture(e.pointerId);
+});
+$('#libList').addEventListener('pointermove', e => {
+  if (libDrag) $('#libList').scrollTop = libDrag.top - (e.clientY - libDrag.y);
+});
+['pointerup', 'pointercancel'].forEach(ev => $('#libList').addEventListener(ev, () => { libDrag = null; }));
+
+/* ---------------- 控制中心 ---------------- */
+function buildBars() {
+  $('#volBar').innerHTML = Array.from({ length: 24 }, () => '<i></i>').join('');
+  $('#lumBar').innerHTML = Array.from({ length: 24 }, () => '<i></i>').join('');
+}
+function paintBars() {
+  const vOn = Math.round(S.vol / 100 * 24), lOn = Math.round(S.lum / 100 * 24);
+  $$('#volBar i').forEach((el, i) => el.classList.toggle('on', i < vOn));
+  $$('#lumBar i').forEach((el, i) => el.classList.toggle('on', i < lOn));
+  $('#volVal').textContent = S.vol;
+  $('#lumVal').textContent = S.lum;
+}
+function bindBar(el, key) {
+  let on = false;
+  const set = clientX => {
+    const r = el.getBoundingClientRect();
+    const v = Math.round(Math.min(1, Math.max(0, (clientX - r.left) / r.width)) * 100);
+    S[key] = v;
+    paintBars();
+  };
+  el.addEventListener('pointerdown', e => { on = true; el.setPointerCapture(e.pointerId); set(e.clientX); });
+  el.addEventListener('pointermove', e => { if (on) set(e.clientX); });
+  ['pointerup', 'pointercancel'].forEach(ev => el.addEventListener(ev, () => { on = false; }));
+}
+
+function paintControl() {
+  const d = new Date();
+  $('#ctlTime').textContent = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  $('#ctlDate').textContent = `${d.getMonth() + 1} 月 ${d.getDate()} 日 · ` +
+    ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()];
+  $('#ctlBat').innerHTML = S.bat + '<em>%</em>';
+  $('#stBt').textContent = S.opts.bt ? 'XM5' : '关闭';
+  $('#statBt').classList.toggle('on', S.opts.bt);
+  $('#stOut').textContent = S.opts.playMode;
+  $('#stFx').textContent = S.opts.fx;
+  const sl = $('#qSleep').querySelector('.l');
+  if (sl) sl.textContent = '睡眠 ' + S.opts.sleep;
+  const _ol = $('#qOut') && $('#qOut').querySelector('.l');
+  if (_ol) _ol.textContent = '输出 ' + S.opts.out;
+  paintBars();
+}
+
+/* ---------------- 设置 ---------------- */
+const TILES = [
+  { k: 'play', n: '播放', i: 'play' },
+  { k: 'audio', n: '音频输出', i: 'sliders' },
+  { k: 'bt', n: '蓝牙', i: 'bt' },
+  { k: 'display', n: '显示', i: 'clock' },
+  { k: 'power', n: '电源管理', i: 'power' },
+  { k: 'fx', n: '音效', i: 'eq' },
+  { k: 'theme', n: '主题切换', i: 'wheel' },
+  { k: 'enclave', n: '飞地', i: 'shield', d: true },
+  { k: 'about', n: '关于', i: 'info' },
+];
+function buildGrid() {
+  $('#setGrid').innerHTML = TILES.map((t, i) => `
+    <button class="tile ${t.d ? 'tile--d' : ''}" data-tile="${t.k}">
+      <span class="idx">${String(i + 1).padStart(2, '0')}</span>
+      <span class="ic">${ico(ICON[t.i], 24, 1.2)}</span>
+      <span class="nm">${t.n}</span>
+    </button>`).join('');
+  $$('.tile').forEach(b => b.addEventListener('click', () => {
+    const k = b.dataset.tile;
+    if (k === 'theme') { nav('theme'); return; }
+    openSub(k);
+  }));
+}
+
+function openSub(key) {
+  S.sub = key; S.expanded = null;
+  const d = SUB[key];
+  $('#subBar').textContent = d.bar;
+  $('#subTitle').textContent = d.title;
+  $('#subEn').textContent = d.en;
+  $('#subList').innerHTML = d.rows.map(r => {
+    const v = S.opts[r.k];
+    if (r.t === 'toggle') {
+      return `<div class="srow" data-row="${r.k}"><div class="srow__h">
+        <span class="srow__l">${r.l}</span>
+        <span class="srow__v"><span class="switch ${v ? 'on' : ''}"><i></i></span></span></div></div>`;
+    }
+    if (r.t === 'info') {
+      return `<div class="srow"><div class="srow__h"><span class="srow__l">${r.l}</span>
+        <span class="srow__v">${r.v || v}</span></div></div>`;
+    }
+    if (r.t === 'enter') {
+      return `<div class="srow srow--go"><div class="srow__h">
+        <span class="srow__l">${r.l}</span>
+        <span class="srow__v"><span class="car">›</span></span></div></div>`;
+    }
+    if (r.t === 'cycle') {
+      return `<div class="srow" data-row="${r.k}"><div class="srow__h">
+        <span class="srow__l">${r.l}</span>
+        <span class="srow__v">${v}<span class="car cyc">↻</span></span></div></div>`;
+    }
+    if (r.t === 'danger') {
+      return `<div class="srow danger" data-row="${r.k}"><div class="srow__h">
+        <span class="srow__l">${r.l}</span>
+        <span class="srow__v">${v ? 'ON' : 'OFF'} <span class="switch ${v ? 'on' : ''}"><i></i></span></span></div></div>`;
+    }
+    return `<div class="srow" data-row="${r.k}">
+      <div class="srow__h"><span class="srow__l">${r.l}</span>
+      <span class="srow__v">${v}<span class="car">›</span></span></div>
+      <div class="srow__opts">${r.o.map(o => `<button class="sopt ${o === v ? 'on' : ''}" data-opt="${o}">${o}</button>`).join('')}</div>
+    </div>`;
+  }).join('') + (d.note ? `<div class="note">${d.note}</div>` : '');
+
+  $$('.srow', $('#subList')).forEach(row => {
+    const key = row.dataset.row;
+    const def = SUB[S.sub].rows.find(x => x.k === key);
+    if (!def) return;
+    if (def.t === 'toggle') {
+      row.addEventListener('click', () => {
+        S.opts[key] = !S.opts[key];
+        row.querySelector('.switch').classList.toggle('on', S.opts[key]);
+        toast(def.l + ' · ' + (S.opts[key] ? 'ON' : 'OFF'));
+        paintPlayer();
+      });
+    } else if (def.t === 'danger') {
+      row.addEventListener('click', () => {
+        if (S.opts[key]) { S.opts[key] = false; openSub(S.sub); toast('已恢复音量限制'); return; }
+        dialog('HIGH RISK', '解除音量限制？',
+          '满音量可达 0 dB，可能造成听力损伤。开启前设备会先静音。',
+          '确认开启', () => { S.opts[key] = true; openSub(S.sub); toast('音量限制已解除'); });
+      });
+    } else if (def.t === 'enter') {
+      row.addEventListener('click', () => {
+        dialog('ENCLAVE', '进入安全飞地？', '飞地与交互域互斥，进入后播放器停止工作，返回需重启设备。',
+          '进入并重启', () => toast('已请求切换，设备将在 3 秒后重启'));
+      });
+    } else if (def.t === 'cycle') {
+      row.addEventListener('click', () => {
+        const i = def.o.indexOf(S.opts[key]);
+        S.opts[key] = def.o[(i + 1) % def.o.length];
+        row.querySelector('.srow__v').innerHTML = S.opts[key] + '<span class="car cyc">↻</span>';
+        toast(def.l + ' · ' + S.opts[key]);
+        paintControl(); paintPlayer();
+      });
+    } else if (def.t === 'radio') {
+      row.querySelector('.srow__h').addEventListener('click', () => {
+        S.expanded = S.expanded === key ? null : key;
+        $$('.srow', $('#subList')).forEach(r => r.classList.toggle('open', r.dataset.row === S.expanded));
+      });
+      $$('.sopt', row).forEach(b => b.addEventListener('click', e => {
+        e.stopPropagation();
+        S.opts[key] = b.dataset.opt;
+        openSub(S.sub);
+        toast(def.l + ' · ' + b.dataset.opt);
+        paintPlayer();
+      }));
+    }
+  });
+  if (S.view !== 'sub') hist.push(S.view);
+  show('sub');
+}
+
+/* ---------------- 主题 ---------------- */
+const PALETTES = [
+  { k: '锈红', a: '196,85,58', ah: '#C4553A', p: '235,225,204', p1: '#EBE1CC', i: '#EDE4D2', i2: '#A99C86', i3: '#746A5A', i4: '#403A31' },
+  { k: '青瓷', a: '82,124,110', ah: '#527C6E', p: '223,232,226', p1: '#DFE8E2', i: '#E6EDE8', i2: '#98A8A2', i3: '#6A7A75', i4: '#333C39' },
+  { k: '靛蓝', a: '74,104,152', ah: '#4A6898', p: '219,225,236', p1: '#DBE1EC', i: '#E4E9F2', i2: '#98A2B4', i3: '#6A7387', i4: '#333946' },
+  { k: '石墨', a: '96,102,112', ah: '#606670', p: '226,226,228', p1: '#E2E2E4', i: '#EAEAEC', i2: '#A5A7AC', i3: '#73757B', i4: '#393B3F' },
+];
+function applyTheme(k) {
+  const p = PALETTES.filter(x => x.k === k)[0] || PALETTES[0];
+  const r = document.documentElement.style;
+  r.setProperty('--rust-rgb', p.a);
+  r.setProperty('--rust', 'rgb(' + p.a + ')');
+  r.setProperty('--paper-rgb', p.p);
+  r.setProperty('--paper', p.p1);
+  r.setProperty('--ink', p.i);
+  r.setProperty('--ink2', p.i2);
+  r.setProperty('--ink3', p.i3);
+  r.setProperty('--ink4', p.i4);
+  S.opts.theme = p.k;
+  const list = $('#themeList');
+  if (list) Array.from(list.children).forEach(b => {
+    const on = b.dataset.k === p.k;
+    b.classList.toggle('on', on);
+    const ck = b.querySelector('.thm__ck');
+    if (ck) ck.textContent = on ? '●' : '';
+  });
+  paintPlayer(); paintControl();
+}
+function buildTheme() {
+  const box = $('#themeList');
+  if (!box) return;
+  box.innerHTML = PALETTES.map(p => `<button class="thm" data-k="${p.k}">
+    <span class="thm__sw" style="background:linear-gradient(135deg,rgb(${p.p}) 0 48%,rgb(${p.a}) 52% 100%)"></span>
+    <span class="thm__n">${p.k}</span>
+    <span class="thm__k">${p.ah}</span>
+    <span class="thm__ck"></span></button>`).join('');
+  Array.from(box.children).forEach(b => b.addEventListener('click', () => {
+    applyTheme(b.dataset.k);
+    toast('主题 · ' + b.dataset.k);
+  }));
+}
+
+/* ---------------- 视图 ---------------- */
+const hist = [];
+function show(v) {
+  S.view = v;
+  $$('.view').forEach(el => el.classList.toggle('is-active', el.id === 'v-' + v));
+  $('#scrim').classList.toggle('on', v === 'library');
+  if (v === 'library') renderLib();
+  if (v === 'control') paintControl();
+  if (v === 'lyrics') { buildLyrics(); setTimeout(() => paintLyricIndex(true), 30); }
+  if (v === 'clock') paintClock();
+  if (v === 'player') paintPlayer();
+}
+function nav(v) { if (S.view !== v) { hist.push(S.view); show(v); } }
+function back() { const p = hist.pop(); show(p || 'player'); }
+
+$('#btnPlay').addEventListener('click', () => { S.playing = !S.playing; paintPlayer(); });
+$('#disc').addEventListener('click', () => {
+  S.playing = !S.playing;
+  paintPlayer(); paintControl();
+  toast(S.playing ? '播放' : '已暂停');
+});
+$('#btnNext').addEventListener('click', () => { S.idx = (S.idx + 1) % SONGS.length; S.pos = 0; paintPlayer(); });
+$('#btnPrev').addEventListener('click', () => {
+  if (S.pos > 4) { S.pos = 0; paintProgress(); } else { S.idx = (S.idx - 1 + SONGS.length) % SONGS.length; S.pos = 0; paintPlayer(); }
+});
+$('#edgeTop').addEventListener('click', () => nav('control'));
+$('#edgeLeft').addEventListener('click', () => nav('library'));
+$('#scrim').addEventListener('click', () => show('player'));
+$('#setBack').addEventListener('click', () => back());
+$('#subBack').addEventListener('click', () => back());
+$('#qSet').addEventListener('click', () => nav('settings'));
+$('#qClock').addEventListener('click', () => nav('clock'));
+$('#themeBack').addEventListener('click', () => back());
+$('#qSleep').addEventListener('click', () => {
+  const o = ['关', '15m', '30m', '45m', '60m', '120m'];
+  S.opts.sleep = o[(o.indexOf(S.opts.sleep) + 1) % 6];
+  paintControl();
+  toast('睡眠定时 · ' + S.opts.sleep);
+});
+$('#qOut').addEventListener('click', () => {
+  const o = ['耳机', '线路', '直通'];
+  S.opts.out = o[(o.indexOf(S.opts.out) + 1) % 3];
+  paintControl();
+  toast('输出模式 · ' + S.opts.out);
+});
+$('#statBt').addEventListener('click', () => {
+  S.opts.bt = !S.opts.bt;
+  paintControl();
+  toast(S.opts.bt ? '蓝牙已开启 · 回连 XM5' : '蓝牙已关闭');
+});
+$('#statOut').addEventListener('click', () => {
+  const o = ['随机播放', '顺序播放', '单曲播放'];
+  S.opts.playMode = o[(o.indexOf(S.opts.playMode) + 1) % 3];
+  paintControl();
+  toast('播放模式 · ' + S.opts.playMode);
+});
+$('#statFx').addEventListener('click', () => {
+  const o = ['原声', '人声', '古典'];
+  S.opts.fx = o[(o.indexOf(S.opts.fx) + 1) % 3];
+  paintControl();
+  toast('音效 · ' + S.opts.fx);
+});
+$('#v-clock').addEventListener('click', () => show('player'));
+
+/* 待机表盘 */
+function paintClock() {
+  const d = new Date();
+  $('#clkTime').textContent = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  $('#clkDate').textContent = `${d.getFullYear()} · ${String(d.getMonth() + 1).padStart(2, '0')} · ${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/* ---------------- 手势 ---------------- */
+let gest = null;
+screen.addEventListener('pointerdown', e => {
+  if (e.target.closest('.seg-bar, .bar-row .track, .lib-list, .sub-list, .dialog, .hud, .lrow')) return;
+  const r = screen.getBoundingClientRect();
+  const x = e.clientX - r.left, y = e.clientY - r.top;
+  gest = {
+    x: e.clientX, y: e.clientY, t: Date.now(),
+    zone: y < r.height * 0.10 ? 'top' : x < r.width * 0.10 ? 'left' : y > r.height * 0.90 ? 'bottom' : null,
+    u: r.height / 460 || 1,
+  };
+});
+screen.addEventListener('pointerup', e => {
+  if (!gest) return;
+  const dx = e.clientX - gest.x, dy = e.clientY - gest.y, dt = Date.now() - gest.t;
+  const u = gest.u || 1;
+  const zone = gest.zone;
+  gest = null;
+  if (dt > 1400) return;
+  const T = 40 * u;
+  const big = Math.abs(dx) > T || Math.abs(dy) > T;
+
+  if (S.view === 'player') {
+    if (zone === 'top' && dy > T) return nav('control');
+    if (zone === 'left' && dx > T) return nav('library');
+    if (zone === 'bottom' && dy < -T) return nav('lyrics');
+    return;
+  }
+  if (S.view === 'control' && (dy < -T || dy > T)) return show('player');
+  if (S.view === 'library' && dx < -T) return show('player');
+  if (S.view === 'lyrics' && (dy > T || (!big && Math.abs(dx) < 8 * u))) return show('player');
+  if (S.view === 'settings' && dy > T) return nav('control');
+  if (S.view === 'theme' && dy > T) return back();
+});
+
+/* 物理按键 */
+function bindKey(el, delta, msg) {
+  let t = null, long = false;
+  el.addEventListener('pointerdown', () => { long = false; t = setTimeout(() => { long = true; toast(msg); }, 700); });
+  el.addEventListener('pointerup', () => {
+    clearTimeout(t);
+    if (long) return;
+    S.vol = Math.max(0, Math.min(100, S.vol + delta));
+    hudVol();
+    paintControl();
+    $('#techVol').textContent = S.vol;
+  });
+  el.addEventListener('pointerleave', () => clearTimeout(t));
+}
+bindKey($('#btnTop'), 2, '长按 上键 · 关机');
+bindKey($('#btnBottom'), -2, '长按 下键 · 上一曲');
+
+let hudTimer = null;
+function hudVol() {
+  $('#hudV').textContent = S.vol;
+  const on = Math.round(S.vol / 100 * 12);
+  $$('#hudBar i').forEach((el, i) => el.classList.toggle('on', i < on));
+  $('#hud').classList.add('show');
+  clearTimeout(hudTimer);
+  hudTimer = setTimeout(() => $('#hud').classList.remove('show'), 1200);
+}
+let toastTimer = null;
+function toast(msg) {
+  $('#toast').textContent = msg;
+  $('#toast').classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('#toast').classList.remove('show'), 1600);
+}
+let dlgCb = null;
+function dialog(k, t, b, go, cb) {
+  $('#dlgK').textContent = k; $('#dlgT').textContent = t; $('#dlgB').textContent = b;
+  $('#dlgYes').textContent = go; dlgCb = cb;
+  $('#dialog').classList.add('show');
+}
+$('#dlgNo').addEventListener('click', () => { $('#dialog').classList.remove('show'); dlgCb = null; });
+$('#dlgYes').addEventListener('click', () => { $('#dialog').classList.remove('show'); if (dlgCb) dlgCb(); dlgCb = null; });
+
+/* 面板 */
+$$('#panelTabs button').forEach(b => b.addEventListener('click', () => {
+  $$('#panelTabs button').forEach(x => x.classList.toggle('on', x === b));
+  $$('.tabpane').forEach(p => p.classList.toggle('on', p.dataset.pane === b.dataset.tab));
+}));
+
+/* 键盘 */
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { back(); return; }
+  if (e.code === 'Space') { e.preventDefault(); S.playing = !S.playing; paintPlayer(); paintControl(); return; }
+  if (e.key === 'ArrowUp') { S.vol = Math.min(100, S.vol + 3); hudVol(); paintControl(); return; }
+  if (e.key === 'ArrowDown') { S.vol = Math.max(0, S.vol - 3); hudVol(); paintControl(); return; }
+  const k = e.key.toLowerCase();
+  if (k === 'l') nav('library');
+  if (k === 'c') nav('control');
+  if (k === 'y') nav('lyrics');
+  if (k === 's') nav('settings');
+  if (k === 'k') nav('clock');
+});
+
+/* ---------------- 启动 ---------------- */
+buildPlayer();
+buildBars();
+buildGrid();
+$('#clkTicks').innerHTML = Array.from({ length: 60 }, (_, i) => {
+  const big = i % 5 === 0;
+  return `<i class="${big ? 'b' : ''}" style="transform:rotate(${i * 6}deg) translateY(-${big ? 178 : 174}px)"></i>`;
+}).join('');
+$$('.back').forEach(b => { b.innerHTML = ico(ICON.back, 16); });
+$('#icSet').innerHTML = ico(ICON.gear, 19);
+$('#icClock').innerHTML = ico(ICON.clock, 19);
+$('#icSleep').innerHTML = ico(ICON.moon, 19);
+$('#icOut').innerHTML = ico(ICON.sliders, 19);
+bindBar($('#volBar'), 'vol');
+bindBar($('#lumBar'), 'lum');
+buildTheme();
+applyTheme(S.opts.theme);
+paintPlayer();
+paintControl();
+paintClock();
+show('player');
+setInterval(() => {
+  if (S.playing && S.view !== 'clock') {
+    S.pos += 1;
+    if (S.pos >= dur()) { S.idx = (S.idx + 1) % SONGS.length; S.pos = 0; paintPlayer(); }
+    else { paintProgress(); paintLyricIndex(false); }
+  }
+  if (S.view === 'clock') paintClock();
+}, 1000);
+</script>
+</body>
+</html>
