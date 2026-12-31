@@ -420,7 +420,8 @@ bool config_store_get_batt_care(void);
 /** Harmonia 界面主题（全局键 uitheme）：0=暖纸（默认），1=夜墨。 */
 uint8_t config_store_get_ui_theme(void);
 
-/** 确定性随机（全局键 shufdet）：默认开；关闭后用每次启动生成的会话盐洗牌。 */
+/** 确定性随机已彻底移除（2026-12-31）：本接口恒返回 false，随机播放始终
+    用每次启动生成的会话盐洗牌。仅为兼容旧调用方保留。 */
 bool config_store_get_shuffle_deterministic(void);
 
 /** 旧版待机表盘兼容接口：false=标准作战，true=初号机觉醒。 */
@@ -752,6 +753,7 @@ void config_store_set_lyrics(bool on);
 void config_store_set_batt_care(bool on);
 
 void config_store_set_ui_theme(uint8_t theme);
+/** 确定性随机已彻底移除：空操作，仅为兼容旧调用方保留。 */
 void config_store_set_shuffle_deterministic(bool on);
 void config_store_set_clock_style(bool armed);
 void config_store_set_clock_style_v2(uint8_t style);

@@ -27,12 +27,15 @@
 #include "core/player/player_controller.h"
 #include "core/storage/bt_store.h"
 #include "core/storage/config_store.h"
+#include "core/storage/playlist_store.h"
 #include "core/system/fw_switch.h"
 #include "core/ui/lvgl_port.h"
 #include "core/utils/power_service.h"
 #include "core/utils/sleep_timer.h"
+#include "core/utils/task_psram.h"
 #include "ui/harmonia_fonts/harmonia_fonts.h"
 #include "ui/harmonia_toggle.h"
+#include "ui/now_playing.h"
 #include "ui/time_date_popup.h"
 #include "ui/toast.h"
 #include "ui/watchface.h"
@@ -75,6 +78,7 @@ typedef enum {
     HS_MODAL_BT_LIST,
     HS_MODAL_BT_DELETE,
     HS_MODAL_BT_SCAN,
+    HS_MODAL_RESCAN,
     HS_MODAL_THEME_LIST,
     HS_MODAL_CLOCK_LIST,
     HS_MODAL_OPTION_LIST,
@@ -133,7 +137,6 @@ static hs_palette_t s_pal;
 static uint8_t s_theme_idx = 0;
 static bool s_theme_restart_pending = false;
 static uint32_t s_theme_restart_at = 0;
-static bool s_det_random = true;
 /* 解除限制会按安全流程把当前音量清零；同一次开机内记住解锁前的档位，关闭时恢复。 */
 static uint8_t s_unlock_prev_volume = CONFIG_STORE_VOLUME_DEFAULT;
 
@@ -188,8 +191,8 @@ enum {
     ACT_OPEN_ABOUT,
     ACT_PLAY_LOOP = 30,
     ACT_PLAY_MODE,
-    ACT_PLAY_DET_RANDOM,
     ACT_PLAY_SLEEP,
+    ACT_PLAY_RESCAN,
     ACT_AUDIO_OUTPUT,
     ACT_AUDIO_GAIN,
     ACT_AUDIO_SOUND,
@@ -1001,9 +1004,75 @@ static void hs_build_playback(void)
     char buf[32];
     hs_row_text(88, 54, "循环模式", hs_loop_name(config_store_get_loop_mode()), ACT_PLAY_LOOP);
     hs_row_text(142, 54, "播放模式", config_store_get_shuffle() ? "随机播放" : "顺序播放", ACT_PLAY_MODE);
-    hs_toggle_row(196, 54, "确定性随机", s_det_random, ACT_PLAY_DET_RANDOM);
     hs_sleep_name(buf, sizeof(buf));
-    hs_row_text(250, 54, "睡眠定时", buf, ACT_PLAY_SLEEP);
+    /* “确定性随机”设置项已删除；睡眠定时上移补位，行距保持 54px。 */
+    hs_row_text(196, 54, "睡眠定时", buf, ACT_PLAY_SLEEP);
+    /* 最下面新增扫描曲库入口；开机自动扫描开关保持不变，这里只做手动触发。 */
+    hs_row_text(250, 54, "扫描曲库", "重启后生效", ACT_PLAY_RESCAN);
+}
+
+/* ------------------------------------------------------------------------- */
+/* 扫描曲库（确认后：停播放 → 删卡上缓存 → 重启，开机自动重扫）               */
+/* ------------------------------------------------------------------------- */
+
+/* 重扫任务参数与旧设置菜单「立即重新扫描」一致：含 mp3_player_stop 的等待
+   （解码任务退出、释放文件句柄/I2S，最多 1s），放独立任务执行避免阻塞 LVGL；
+   栈放 PSRAM——触发时内部 RAM 最大连续块通常不足 8KB。 */
+#define HS_RESCAN_TASK_STACK (4 * 1024)
+#define HS_RESCAN_TASK_PRIO  6
+#define HS_RESCAN_TASK_CORE  1
+
+/* 释放"重扫前可丢"的任务：马上 esp_restart，这些任务不再有意义，
+   顺带避免重扫过程中被误触发（睡眠定时到点渐降等）。 */
+static void hs_rescan_release_tasks(void)
+{
+    now_playing_release_cover_task();
+    sleep_timer_release_task();
+}
+
+static void hs_rescan_task(void *arg)
+{
+    (void)arg;
+    ESP_LOGI(TAG, "=== rescan: delete playlist cache file, then restart ===");
+
+    /* 1. 挂起 LVGL：各刷新逻辑都在 LVGL 任务上下文读 playlist 指针，
+          不先挂起的话指针清空后它们会访问空指针。 */
+    lvgl_port_suspend();
+    /* 2. 停播放 + 清空播放列表指针 */
+    player_controller_deinit();
+    /* 3. 删除卡上缓存文件（只删 /sdcard/.ecov/pldata.bin） */
+    esp_err_t ret = playlist_store_invalidate();
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "delete cache file failed: %s (写保护卡/卡满?)",
+                 esp_err_to_name(ret));
+        lvgl_port_resume();
+        if (lvgl_port_lock(1000)) {
+            ui_toast_show_ms("删除缓存失败，请检查存储卡", 3000);
+            lvgl_port_unlock();
+        }
+        /* PSRAM 栈任务：必须用 task_psram_delete_self */
+        task_psram_delete_self();
+        return;
+    }
+    /* 4. 等日志刷出后重启，由 boot_flow 重新扫描并生成新的缓存文件 */
+    ESP_LOGI(TAG, "cache file deleted, restarting to rescan");
+    vTaskDelay(pdMS_TO_TICKS(100));
+    esp_restart();
+    task_psram_delete_self();   /* 理论不可达 */
+}
+
+static void hs_rescan_confirm(void)
+{
+    hs_rescan_release_tasks();
+    if (task_create_psram_stack(hs_rescan_task, "rescan",
+                                HS_RESCAN_TASK_STACK, NULL,
+                                HS_RESCAN_TASK_PRIO, NULL,
+                                HS_RESCAN_TASK_CORE) != pdPASS) {
+        ESP_LOGE(TAG, "create rescan task failed (internal free=%u, largest=%u)",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        ui_toast_show("内存不足，无法开始扫描");
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1818,6 +1887,8 @@ static void hs_action_cb(lv_event_t *e)
             hs_unlock_apply_on();
         } else if (kind == HS_MODAL_ENCLAVE) {
             hs_enter_enclave();
+        } else if (kind == HS_MODAL_RESCAN) {
+            hs_rescan_confirm();
         } else if (kind == HS_MODAL_BT_DELETE) {
             if (delete_idx >= 0 && delete_idx < bt_store_count()) {
                 bt_service_forget(delete_idx);
@@ -1954,14 +2025,12 @@ static void hs_action_cb(lv_event_t *e)
 
     case ACT_PLAY_LOOP: hs_show_option_list(HS_LIST_LOOP, "循环模式"); return;
     case ACT_PLAY_MODE: hs_show_option_list(HS_LIST_PLAY_MODE, "播放模式"); return;
-    case ACT_PLAY_DET_RANDOM:
-        s_det_random = !s_det_random;
-        config_store_set_shuffle_deterministic(s_det_random);
-        player_controller_set_shuffle_deterministic(s_det_random);
-        ui_toast_show(s_det_random ? "确定性随机 / 开" : "确定性随机 / 关");
-        hs_rebuild();
-        return;
     case ACT_PLAY_SLEEP: hs_show_option_list(HS_LIST_SLEEP, "睡眠定时"); return;
+    case ACT_PLAY_RESCAN:
+        hs_confirm_modal(HS_MODAL_RESCAN, "扫描曲库？",
+                         "将停止播放并删除已存的播放列表缓存，\n重启后自动重新扫描曲库。是否继续？",
+                         "重新扫描");
+        return;
 
     case ACT_AUDIO_OUTPUT: hs_show_option_list(HS_LIST_OUTPUT, "输出模式"); return;
     case ACT_AUDIO_GAIN:
@@ -2071,7 +2140,6 @@ void harmonia_settings_open(lv_obj_t *parent, void (*on_close)(void))
     if (s_theme_idx >= HS_THEME_COUNT) {
         s_theme_idx = 0;
     }
-    s_det_random = config_store_get_shuffle_deterministic();
     s_theme_restart_pending = false;
     hs_palette_apply();
     hs_rebuild();

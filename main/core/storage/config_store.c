@@ -64,7 +64,6 @@ static const char *TAG = "config_store";
 #define KEY_HP_GAIN          "hpgain"       /* 耳机增益档 0~2（低/中/高阻），切线路后仍记住（默认 0） */
 #define KEY_SOUND_PRESET     "sndpres"      /* 内置音效方案 0~2；0xFF=未选（用 .eq 或无 EQ） */
 #define KEY_UI_THEME         "uitheme"      /* Harmonia 界面主题：0=暖纸，1=夜墨 */
-#define KEY_SHUFFLE_DET      "shufdet"      /* 确定性随机：1=同曲库同起点可复现（默认），0=每会话换盐 */
 #define KEY_CLOCK_STYLE      "clkstyle"     /* 旧版待机表盘：0=标准作战，1=初号机觉醒（只读迁移源） */
 #define KEY_CLOCK_STYLE_V2   "clkstyle2"    /* 待机表盘三档：0=黑胶唱机，1=标准作战，2=初号机觉醒 */
 #define KEY_FW_SHA           "fwsha"        /* 上次启动时的固件 app_elf_sha256（32B） */
@@ -198,7 +197,6 @@ static bool     s_lyrics = (CONFIG_STORE_LYRICS_DEFAULT != 0);
 static bool     s_batt_care = (CONFIG_STORE_BATT_CARE_DEFAULT != 0);
 /* Harmonia 主题与待机表盘风格：全局键，跨重启保留，不进入配置槽位。 */
 static uint8_t  s_ui_theme = 0;
-static bool     s_shuffle_det = true;
 static uint8_t  s_clock_style = 0;      /* 待机表盘三档；默认 0=新增的黑胶唱机风格 */
 /* DAC 过采样滤波器（全局逻辑档位，键 dacfilter2）：默认 0 = FAST_MIN
    （陡峭/最小相位），对应旧 raw 0x02 与芯片复位默认值。取值见 audio.h 的
@@ -909,12 +907,8 @@ void config_store_init(void)
     } else {
         s_ui_theme = 0;
     }
-    uint8_t shuffle_det = 1;
-    if (nvs_get_u8(s_nvs, KEY_SHUFFLE_DET, &shuffle_det) == ESP_OK) {
-        s_shuffle_det = (shuffle_det != 0);
-    } else {
-        s_shuffle_det = true;
-    }
+    /* “确定性随机”已彻底移除（2026-12-31）：不再读取历史 shufdet 键，
+       随机播放固定为非确定性洗牌（每次启动用新生成的会话盐）。 */
     /* 新表盘插在列表第一项，因此新键 0 代表新风格，旧 0/1 不能直接沿用：
        优先读 clkstyle2（0~2）；无新键但存在旧 clkstyle 时迁移为
        0→标准作战(1)、1→初号机觉醒(2)，不让老用户升级后风格跳变。
@@ -1289,9 +1283,11 @@ uint8_t config_store_get_ui_theme(void)
     return s_ui_theme;
 }
 
+/* 确定性随机已彻底移除：随机播放固定为每次启动换会话盐的非确定性洗牌。
+   保留本接口仅为兼容旧调用方（现无调用方），恒返回 false。 */
 bool config_store_get_shuffle_deterministic(void)
 {
-    return s_shuffle_det;
+    return false;
 }
 
 bool config_store_get_clock_style(void)
@@ -1735,13 +1731,10 @@ void config_store_set_ui_theme(uint8_t theme)
     cfg_write_u8(KEY_UI_THEME, theme);
 }
 
+/* 确定性随机已彻底移除：空操作，仅为兼容旧调用方保留。 */
 void config_store_set_shuffle_deterministic(bool on)
 {
-    if (on == s_shuffle_det) {
-        return;
-    }
-    s_shuffle_det = on;
-    cfg_write_u8(KEY_SHUFFLE_DET, on ? 1u : 0u);
+    (void)on;
 }
 
 void config_store_set_clock_style(bool armed)
