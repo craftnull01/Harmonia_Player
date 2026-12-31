@@ -339,6 +339,9 @@ static uint32_t s_lib_last_folder_di = UINT32_MAX;
 static uint32_t s_lib_first = UINT32_MAX;
 /* “全部曲目”最近一次滚动到的像素位置；切页签/筛选或重新打开时不能丢失。 */
 static int32_t s_lib_all_scroll_y;
+/* 文件夹内歌曲视图最近一次滚动位置：重开曲库恢复该文件夹时一并恢复，
+   让列表停留在上次滚动条停留的位置，而不是每次都回到第一首。 */
+static int32_t s_lib_folder_scroll_y;
 static bool s_lib_updating;
 static lv_obj_t *s_lib_scroll_track;
 static lv_obj_t *s_lib_scroll_thumb;
@@ -987,7 +990,9 @@ static void main_refresh_battery_dial(void)
 
 static uint8_t volume_percent_now(void)
 {
-    return audio_volume_level_to_percent(config_store_get_volume());
+    /* 显示**活动音量**（audio 实时值）：蓝牙连接时音量按设备记忆写回
+       bt_store，config_store 槽位值保持不变，读它会显示成“音量没动”。 */
+    return audio_volume_level_to_percent(audio_get_volume_level());
 }
 
 static uint8_t brightness_percent_now(void)
@@ -1991,7 +1996,12 @@ static void cc_slider_apply(int which, int x)
             level = 30u;
         }
         audio_set_volume_level(level);
-        config_store_set_volume_deferred(level);
+        if (audio_bt_profile_active()) {
+            /* 蓝牙设备配置优先：写回该设备音量记忆，不污染配置槽位（与按键一致） */
+            bt_service_note_volume(level);
+        } else {
+            config_store_set_volume_deferred(level);
+        }
     } else {
         uint32_t raw = ((uint32_t)pct * 255u + 50u) / 100u;
         if (raw < CONFIG_STORE_BRIGHTNESS_MIN) {
@@ -2534,16 +2544,24 @@ static void lib_refresh_rows(bool reset_scroll)
     uint32_t old_first = s_lib_first;
     if (reset_scroll) {
         int32_t target_sy = 0;
-        /* 每次重新打开默认回到“全部曲目”，并恢复上次停下的滚动位置。
-         * 目录筛选页和文件夹页签都各自从顶部显示，不能污染全库的位置。 */
-        if (s_lib_tab_idx == 1u && !s_lib_folder_active) {
-            target_sy = s_lib_all_scroll_y;
+        /* 重新打开时恢复上次停下的滚动位置：“全部曲目”和文件夹内视图各自
+           记忆（文件夹记忆只在进入新文件夹时清零）；目录列表页签仍从顶部显示。 */
+        if (s_lib_tab_idx == 1u) {
+            if (s_lib_folder_active) {
+                target_sy = s_lib_folder_scroll_y;
+            } else {
+                target_sy = s_lib_all_scroll_y;
+            }
             if (target_sy < 0) {
                 target_sy = 0;
             } else if (target_sy > s_lib_scroll_max) {
                 target_sy = s_lib_scroll_max;
             }
-            s_lib_all_scroll_y = target_sy;
+            if (s_lib_folder_active) {
+                s_lib_folder_scroll_y = target_sy;
+            } else {
+                s_lib_all_scroll_y = target_sy;
+            }
         }
         lv_obj_scroll_to_y(s_lib_list, target_sy, LV_ANIM_OFF);
         sy = target_sy;
@@ -2555,8 +2573,12 @@ static void lib_refresh_rows(bool reset_scroll)
             first = max_first;
         }
         s_lib_first = first;
-        if (s_lib_tab_idx == 1u && !s_lib_folder_active) {
-            s_lib_all_scroll_y = sy;
+        if (s_lib_tab_idx == 1u) {
+            if (s_lib_folder_active) {
+                s_lib_folder_scroll_y = sy;
+            } else {
+                s_lib_all_scroll_y = sy;
+            }
         }
     }
     uint32_t first = s_lib_first;
@@ -2854,7 +2876,9 @@ static void lib_row_cb(lv_event_t *e)
         }
         s_lib_tab_idx = 1;
         lib_tab_style();
-        /* 新视图从目录内第一首开始；行号与播放索引仍是全库 gi，方便定位。 */
+        /* 新视图从目录内第一首开始（新文件夹的滚动记忆从头积累）；
+           行号与播放索引仍是全库 gi，方便定位。 */
+        s_lib_folder_scroll_y = 0;
         lib_refresh_rows(true);
     } else if (s_lib_row_kind[slot] == 1) {
         uint32_t gi = s_lib_row_idx[slot];
