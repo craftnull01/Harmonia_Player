@@ -8,8 +8,8 @@
  * 除蓝牙外都是懒加载子页入口（见 settings_nav.c）。
  *
  * ⚠ 「USB传歌」行已删除（2026-11 用户要求）：飞地功能（USB 传歌 / USB 声卡）
- * 入口统一收进第 4 页「播放设置」九宫格的「进入飞地」，
- * 见 ui/settings_page.c 与 settings_inner_confirm.c。
+ * 入口统一收进 Harmonia 设置界面的「飞地」页
+ * （ui/harmonia_settings.c 的 hs_build_enclave / hs_enter_enclave）。
  * ⚠ 「电脑版工具」行已删除（2026-12-12 用户要求）：cdrom 分区与
  * core/storage/cdrom_tool.c 仍在（老设备/工具链可继续用），只是设置菜单
  * 不再提供入口。

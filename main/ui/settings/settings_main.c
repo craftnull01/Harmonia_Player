@@ -6,7 +6,7 @@
  * 「主文件 + 每页一个片段」。主文件在这里用 `#include` 把片段按固定顺序
  * **拼进同一个编译单元**（unity build），因此：
  *   - static 状态句柄、static 函数、宏全部共享，执行效果与原单文件等价；
- *   - 片段文件（settings_nav.c / settings_page_*.c / settings_inner_confirm.c）
+ *   - 片段文件（settings_nav.c / settings_page_*.c）
  *     **不要**加进 main/CMakeLists.txt，否则会被单独编译造成重复定义。
  *
  * 文件分工：
@@ -24,7 +24,6 @@
  *   settings_page_about.c     关于 + 开发者选项
  *   settings_page_license.c   第三方组件弹窗（关于页入口）
  *   settings_page_rescan.c    重新扫描 + 确认页
- *   settings_inner_confirm.c  「进入飞地」确认弹窗 + 「正在进入安全飞地」加载帧
  */
 
 #include "ui/settings/settings_menu.h"
@@ -296,7 +295,6 @@ static void playback_settings_refresh(void);          /* settings_page_playback.
 #include "settings_page_playback.c"
 #include "settings_page_clickwheel.c"
 #include "settings_page_time_date.c"
-#include "settings_inner_confirm.c"
 #include "settings_page_power.c"
 #include "settings_page_help.c"
 #include "settings_page_license.c"

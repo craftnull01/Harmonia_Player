@@ -142,7 +142,6 @@ set(MAIN_SRCS_PLAYER
     # 编译单元（unity build），**只列主文件**；settings_nav.c 与
     # settings_page_*.c 是片段，不能加进来（会重复定义）。
     "ui/settings/settings_main.c"
-    "ui/settings_page.c"
     "ui/sound_preset_popup.c"   # 「音效方案」弹窗（QYOS 移植：3 个内置预设）
     "ui/watchface.c")           # EVA 风格时钟表盘（锁屏；IMU 晃动波形）
 

@@ -45,9 +45,9 @@ extern "C" {
  * ⚠ 「电脑版工具」行已删除（2026-12-12 用户要求）：cdrom 分区与
  * core/storage/cdrom_tool.c 保留（老设备/工具链仍可用），设置菜单不再有入口。
  *
- * ⚠ 「USB传歌」行已删除（2026-11 用户要求）：它和「WiFi对时」都改从播放设置页
- * 九宫格的「进入飞地」进入，由 settings_menu_show_more_features() 弹出确认 +
- * 重启（见 ui/settings_page.c 与 settings_inner_confirm.c）。
+ * ⚠ 「USB传歌」行已删除（2026-11 用户要求）：它和「WiFi对时」都改从
+ * Harmonia 设置界面的「飞地」页进入（ui/harmonia_settings.c 的
+ * hs_build_enclave / hs_enter_enclave），不再经本菜单。
  *
  * 与设置页（settings_page，九宫格）共用同一 config_store 配置源；
  * 本菜单承载"低频/需要子页面"的设置项，设置页承载高频三项。
@@ -64,7 +64,6 @@ extern "C" {
  *   settings_main.c（主文件，外壳 + 公共样式 + 聚合刷新 + show/hide）
  *   settings_nav.c（懒加载入口表 / 返回 / 边缘点击）
  *   settings_page_*.c（每个菜单页一个片段）
- *   settings_inner_confirm.c（「前往飞地」统一确认弹窗）
  * 主文件用 `#include` 把片段**拼进同一个编译单元**，static 状态与调用关系
  * 与原单文件完全一致（执行效果等价）。片段文件不要加进 main/CMakeLists.txt，
  * 否则会被单独编译导致重复定义。
@@ -78,16 +77,6 @@ void settings_menu_hide(void);
 
 /** @brief 菜单当前是否显示 */
 bool settings_menu_is_visible(void);
-
-/**
- * @brief 显示「进入飞地」确认弹窗（播放设置页第 9 格，固定右下角）
- *
- * 弹窗仅显示两行提示「正在重构边界 / 设备即将重启」，按钮为 取消 / 重启；
- * 「重启」复用飞地确认流程：保存播放现场 → 关音频 → 写 RTC
- * 运行域请求位 → 重启进飞地分支（见 settings_inner_confirm.c）。
- * 必须在 LVGL 任务/持锁上下文调用。
- */
-void settings_menu_show_more_features(void);
 
 #ifdef __cplusplus
 }

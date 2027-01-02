@@ -98,12 +98,6 @@ size_t resampler_process(resampler_t *rs, const float *in, size_t frames,
  * = ceil(frames × L / M) + 2（+2 是相位余量）
  */
 
-/** @brief 当前实例是否直通（输入采样率 == 输出采样率） */
-static inline bool resampler_is_bypass(const resampler_t *rs)
-{
-    return rs != NULL && rs->inited && rs->L == 1 && rs->M == 1;
-}
-
 /**
  * @brief 自测（调试用）：44100→48000 注入 1kHz 正弦，校验输出帧数/RMS/频率
  *
