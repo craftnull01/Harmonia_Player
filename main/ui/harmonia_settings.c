@@ -1521,10 +1521,11 @@ static void hs_build_power(void)
     hs_refresh_power_values(true);
     hs_toggle_row(196, 54, "电池健康保护", config_store_get_batt_care(), ACT_POWER_CARE);
     if (config_store_get_batt_care()) {
-        hs_label(s_parent, 20, 276, 420,
-                 "电池健康保护已开启：电量较高时将限制继续充电，\n"
-                 "以延缓电池老化。充电上限由电池管理硬件统一执行。",
-                 harmonia_font_cjk(), s_pal.mid_grey, LV_TEXT_ALIGN_LEFT);
+        /* 开启提示与音频输出页说明同为 24px 全字库的 90% 缩放。 */
+        hs_note90_label(s_parent, 20, 276, 420,
+                        "电池健康保护已开启：电量较高时将限制继续充电，\n"
+                        "以延缓电池老化。充电上限由电池管理硬件统一执行。",
+                        s_pal.mid_grey);
     }
 }
 
